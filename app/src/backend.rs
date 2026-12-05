@@ -24,7 +24,8 @@ pub enum Update {
     /// Connection state changed; `true` = bridge is the live source.
     Connected(bool),
     Library(Box<LibData>),
-    Running(Vec<u32>),
+    Running { account: u32, ids: Vec<u32> },
+    GameProcesses(crate::running::Processes),
     Downloads(Box<Downloads>),
     Notifications(Box<Notifications>),
     System(Box<SystemInfo>),
@@ -84,6 +85,8 @@ fn post_library_with_art(b: &Bridge, mut lib: LibData, cached: &mut Option<(u32,
     if !post(Update::Library(Box::new(lib.clone()))) {
         return false;
     }
+    // Publish the scoped running snapshot ahead of optional artwork resolution.
+    post_running(b);
     if let Some((acct, art)) = load_art(b, &lib) {
         // Identity may change while Steam resolves AppDetails on this worker.
         if acct != lib.account { return true; }
@@ -98,15 +101,18 @@ fn post_library_with_art(b: &Bridge, mut lib: LibData, cached: &mut Option<(u32,
     true
 }
 
+fn post_running(b: &Bridge) {
+    if let Ok(Some((account, ids))) = b.running_apps_for_account() {
+        post(Update::Running { account, ids });
+    }
+}
+
 fn load_all(b: &Bridge, art: &mut Option<(u32, std::collections::HashMap<u32, ArtSet>)>) -> bool {
     let t = Instant::now();
     let Some(lib) = load_library(b) else { return false };
     let n = lib.apps.len();
     if !post_library_with_art(b, lib, art) {
         return false;
-    }
-    if let Ok(r) = b.running_apps() {
-        post(Update::Running(r));
     }
     if let Ok(d) = b.downloads() {
         post(Update::Downloads(Box::new(d)));
@@ -250,8 +256,9 @@ pub fn spawn() {
                         post(Update::Notifications(Box::new(n)));
                     }
                 }
-                Ok(BridgeEvent::RunningAppChanged(ids)) => {
-                    post(Update::Running(ids));
+                Ok(BridgeEvent::RunningAppChanged(_)) => {
+                    // A change queued behind reload/art may refer to an older sample.
+                    post_running(&b);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
@@ -273,3 +280,35 @@ pub fn spawn() {
 
 /// Reload all account-scoped data before dismissing the login cover.
 pub fn reload_account(b: &Bridge) -> bool { load_all(b, &mut None) }
+
+static REAPER_APPS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+pub fn has_game_reaper(id: u32) -> bool {
+    REAPER_APPS.lock().unwrap().contains(&id)
+}
+
+/// Poll independently of Steam/CDP so stalled library or art reads cannot delay process exits.
+pub fn spawn_game_processes(mock: bool) {
+    if mock { return; }
+    std::thread::spawn(|| loop {
+        if let Ok(reapers) = steam_control::running_game_apps() {
+            let changed = {
+                let mut last = REAPER_APPS.lock().unwrap();
+                if *last == reapers { false } else {
+                    last.clone_from(&reapers);
+                    true
+                }
+            };
+            if changed {
+                use std::collections::HashSet;
+                let wanted: HashSet<_> = reapers.iter().copied().filter(|id| *id < (1 << 31)).collect();
+                let disk_games = steam_data::default_root().map(|root| {
+                    steam_data::appinfo::lookup(&root.join("appcache/appinfo.vdf"), &wanted)
+                        .into_iter().filter(|(_, app)| app.kind == "game").map(|(id, _)| id).collect()
+                }).unwrap_or_default();
+                if !post(Update::GameProcesses(crate::running::Processes { reapers, disk_games })) { return; }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    });
+}

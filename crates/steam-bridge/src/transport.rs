@@ -18,6 +18,17 @@ fn diag_enabled() -> bool {
     }
 }
 
+pub(crate) fn diagnostic_sample(last: &std::sync::Mutex<Option<Instant>>) -> bool {
+    if !diag_enabled() { return false; }
+    let mut last = last.lock().unwrap();
+    let now = Instant::now();
+    if last.is_some_and(|then| now.duration_since(then) < Duration::from_secs(60)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 fn diag(event: &str, fields: Value) {
     if !diag_enabled() { return; }
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
@@ -223,9 +234,10 @@ impl Conn {
             timeout,
         ).and_then(parse_eval_result);
         let elapsed = started.elapsed();
+        static LAST_SLOW: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
         match &result {
             Err(e) => diag("eval_error", json!({"label":label,"duration_ms":elapsed.as_millis(),"kind":error_kind(e)})),
-            Ok(_) if elapsed > Duration::from_millis(250) => diag("eval_slow", json!({"label":label,"duration_ms":elapsed.as_millis()})),
+            Ok(_) if elapsed > Duration::from_millis(250) && diagnostic_sample(&LAST_SLOW) => diag("eval_slow", json!({"label":label,"duration_ms":elapsed.as_millis()})),
             _ => {}
         }
         result

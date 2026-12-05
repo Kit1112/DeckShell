@@ -15,6 +15,7 @@ pub enum Act {
     /// Play / Resume. `rungame` = steam://rungameid id for the URL fallback.
     Launch { app_id: u32, rungame: u64 },
     Stop(u32),
+    StopLocal(u32),
     /// Open the native DeckShell install modal.
     Install(u32),
     /// Confirmed local removal: only enqueue after the named-game confirmation.
@@ -359,7 +360,7 @@ fn exec(act: Act, ds: &DataSource) {
         // Launch through Steam's URL handler: the native JS handler can decline a
         // request (or return before the asynchronous launch completes).
         (Act::Launch { .. }, _) => false,
-        (Act::Stop(id), Some(b)) => via(Some(b.stop(*id))),
+        (Act::Stop(id), Some(b)) => matches!(b.stop(*id), Ok(true)),
         (Act::OpenStore(id), Some(b)) => via(Some(b.open_store(*id))),
         (Act::PauseDownload(id), Some(b)) => via(Some(b.pause_download(*id))),
         (Act::ResumeDownload(id), Some(b)) => via(Some(b.resume_download(*id))),
@@ -389,12 +390,19 @@ fn exec(act: Act, ds: &DataSource) {
     // fallbacks: steam:// URLs and deck-system
     match act {
         Act::Launch { rungame, app_id } => {
+            // Close the gap before the process poll reaches the UI. run_now
+            // already selected this game in gamescope.
+            if steam_control::running_game_apps().is_ok_and(|ids| ids.contains(&app_id)) {
+                crate::launch_splash::fail(app_id);
+                crate::diag::log("running.launch_already_running", serde_json::json!({"appid": app_id}));
+                return;
+            }
             let r = steam_control::open_url(&launch_url(rungame));
             // A refused URL means no game will come: take the launch cover down (task 330).
             if r.is_err() { crate::launch_splash::fail(app_id); }
             log(&act, r)
         }
-        Act::Stop(_) => log(&act, steam_control::kill_running_game()),
+        Act::Stop(id) | Act::StopLocal(id) => log(&act, steam_control::kill_running_game(id)),
         Act::Install(_) => unreachable!("native install gate handles this before all backends"),
         Act::Uninstall(_) => unreachable!("confirmed uninstall has no URL fallback"),
         Act::OpenStore(id) => ds.open(SteamPage::StoreApp(id)),

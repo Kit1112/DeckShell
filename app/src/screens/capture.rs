@@ -502,10 +502,6 @@ impl App {
                 NATIVE.with(|n| n.borrow_mut().reading=false);
                 match result {
                     Ok(view) => {
-                        crate::diag::log("native_recording.observation", serde_json::json!({
-                            "mode":view.mode, "cached_clips":view.clips.len(),
-                            "active_session_observed":matches!(&view.cache, steam_bridge::recording::Snapshot::Cached(c) if matches!(c.session, steam_bridge::recording::SessionObservation::ActiveGame(_)))
-                        }));
                         // Cache data is explicitly incomplete; never replace an error with []
                         // or infer a filesystem path from native clip IDs/thumbnail URLs.
                         a.media_merge_native_clips(&view.clips);

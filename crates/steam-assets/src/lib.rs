@@ -1,8 +1,8 @@
 //! Runtime access to the user's own Steam assets (icons, glyphs, localization).
 //!
 //! Nothing here is committed to the repo: icons live in `~/.cache/deckshell/assets`
-//! (produced by `tools/extract-assets/extract.mjs`), glyphs are read in place from
-//! `~/.local/share/Steam/controller_base/images/api`, strings from `steamui/localization`.
+//! (produced by `tools/extract-assets/extract.mjs`), glyphs come from the installed package's
+//! local cache (`~/.local/share/deckshell/glyphs`, copied from Steam's `controller_base/images/api` at install), strings from `steamui/localization`.
 //! Every lookup degrades gracefully (None / token text) when Steam files are absent.
 
 use serde_json::Value;
@@ -218,11 +218,24 @@ pub fn icon_names() -> Vec<String> {
 
 // ---------------------------------------------------------------- controller glyphs
 
-/// Directory with Steam's controller glyphs (`dark`, `light`, `knockout` subfolders).
+/// Local glyph cache of the installed package (`~/.local/share/deckshell/glyphs`, filled by `install-package.sh`):
+/// `dark`, `light`, `knockout` subfolders. Order: `DECKSHELL_GLYPHS`, `<package>/glyphs` next to the running binary
+/// (`<package>/bin/deckshell`), then the default package dir under `XDG_DATA_HOME`. Never the network, the Steam
+/// install or other user directories.
 pub fn glyph_root() -> PathBuf {
-    steam_root().join("controller_base/images/api")
+    if let Some(p) = std::env::var_os("DECKSHELL_GLYPHS") {
+        return p.into();
+    }
+    let beside_binary = std::env::current_exe().ok()
+        .and_then(|e| std::fs::canonicalize(e).ok())
+        .and_then(|e| Some(e.parent()?.parent()?.join("glyphs")))
+        .filter(|d| d.is_dir());
+    beside_binary.unwrap_or_else(|| {
+        let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
+        base.join("deckshell/glyphs")
+    })
 }
-/// Original glyph file, no copying. `name` like `sd_button_menu`, `shared_button_a`, `sd_l4`;
+/// Glyph file from the package cache. `name` like `sd_button_menu`, `shared_button_a`, `sd_l4`;
 /// `variant` is `knockout` | `dark` | `light`, optionally with a raster size: `"knockout.md"`
 /// (`sm`/`md`/`lg` -> PNG), otherwise the SVG. Falls back to PNG if no SVG exists.
 pub fn glyph(name: &str, variant: &str) -> Option<PathBuf> {

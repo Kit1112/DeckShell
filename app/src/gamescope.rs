@@ -263,6 +263,7 @@ struct LayerPolicy {
     steam_missing_since: Option<Instant>,
     requested_game: Option<u32>,
     requested_game_seen: bool,
+    game_missing_since: Option<Instant>,
     cancelled_game: Option<u32>,
     /// Last re-assertion of an explicit game layer, and how many were made for this request.
     handover_last: Option<Instant>,
@@ -283,6 +284,7 @@ impl LayerPolicy {
                 self.cancelled_game = self.requested_game.or(self.cancelled_game);
                 self.requested_game = None;
                 self.requested_game_seen = false;
+                self.game_missing_since = None;
                 self.known_apps = Some(apps.to_vec());
                 self.steam_delegated = request == STEAM_UI;
                 self.steam_seen = self.steam_delegated && apps.contains(&STEAM_APPID);
@@ -304,6 +306,7 @@ impl LayerPolicy {
                 // launch that has not mapped yet kept the GAME intent on a dead game and the page hidden.
                 let seen_before = self.requested_game == Some(appid) && self.requested_game_seen;
                 self.requested_game = Some(appid);
+                self.game_missing_since = None;
                 self.requested_game_seen = seen_before || apps.contains(&appid);
                 self.cancelled_game = None;
                 self.handover_last = None;
@@ -348,6 +351,29 @@ impl LayerPolicy {
         let selected = layer.iter().find(|id| apps.contains(id)).or_else(|| layer.first());
         (selected == Some(&STEAM_APPID)).then(|| vec![BP_APPID])
     }
+    fn update_with_game_presence(&mut self, apps: &[u32], now: Instant, has_reaper: impl FnOnce(u32) -> bool) -> Option<Vec<u32>> {
+        if let Some(id) = self.requested_game.filter(|id| !apps.contains(id)) {
+            let alive = has_reaper(id);
+            if alive { self.requested_game_seen = true; }
+            if self.requested_game_seen {
+                if self.game_missing_since.is_none() {
+                    self.handover_last = None;
+                    self.handover_attempts = 0;
+                    crate::diag::log("gamescope.game_window_missing", serde_json::json!({"appid": id, "reaper_alive": alive}));
+                }
+                let missing = *self.game_missing_since.get_or_insert(now);
+                // Give an unclassified/remote game time to remap, and keep a local
+                // selection for as long as its launch process is alive.
+                if alive || now.duration_since(missing) < Duration::from_secs(1) {
+                    return None;
+                }
+            }
+        } else {
+            self.game_missing_since = None;
+        }
+        self.update(apps, now)
+    }
+
     fn update(&mut self, apps: &[u32], now: Instant) -> Option<Vec<u32>> {
         if let Some(appid) = self.requested_game {
             if apps.contains(&appid) {
@@ -355,6 +381,7 @@ impl LayerPolicy {
             } else if self.requested_game_seen {
                 self.requested_game = None;
                 self.requested_game_seen = false;
+                self.game_missing_since = None;
                 self.known_apps = Some(apps.to_vec());
                 return Some(vec![BP_APPID]);
             }
@@ -679,6 +706,7 @@ fn run(ready: Option<PathBuf>, base: bool, have_notifier: bool) {
     let mut reveal: Option<(u64, Instant)> = None;
     // Intent and start of an in-progress wait for a UI frame before an overlay is shown.
     let mut overlay_wait: Option<(u64, Instant)> = None;
+    let mut overlay_window_wait: Option<(u64, Instant)> = None;
     let mut covered_seen = false;
     // Hard guard against Steam's own Gamepad UI on screen (steam_ui_guard).
     let mut ui_guard = crate::steam_ui_guard::Guard::default();
@@ -740,6 +768,27 @@ fn run(ready: Option<PathBuf>, base: bool, have_notifier: bool) {
                     }
                     overlay_wait = None;
                     if INTENT.load(Ordering::Acquire) != intent { continue; }
+                    let overlay_gfx = (request == OVERLAY)
+                        .then(|| get32(c, root, a.focused_app_gfx).first().copied()).flatten();
+                    if request == OVERLAY && have_notifier
+                        && (!apps.contains(&appid) || overlay_gfx != Some(appid))
+                        && crate::backend::has_game_reaper(appid)
+                    {
+                        let now = Instant::now();
+                        let since = match overlay_window_wait {
+                            Some((waiting, since)) if waiting == intent => since,
+                            _ => {
+                                overlay_window_wait = Some((intent, now));
+                                now
+                            }
+                        };
+                        if now.duration_since(since) < Duration::from_millis(500) {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
+                    }
+                    overlay_window_wait = None;
+                    if INTENT.load(Ordering::Acquire) != intent { continue; }
                     // HOME over a game: our window still shows its last buffer, so reveal only after one new frame.
                     if reveal_waiting(request, have_notifier, hidden_before, reveal, PRESENT_FRAME.load(Ordering::Acquire), Instant::now()) {
                         if reveal.is_none() {
@@ -767,9 +816,8 @@ fn run(ready: Option<PathBuf>, base: bool, have_notifier: bool) {
                     overlay_game = None;
                     OVERLAY_ACTIVE.store(false, Ordering::Release);
                     // Do not promote an arbitrary or stale game to base for an overlay.
-                    let gfx = get32(c, root, a.focused_app_gfx).first().copied();
                     let valid_overlay = request == OVERLAY && have_notifier && is_game_app(appid)
-                        && apps.contains(&appid) && gfx == Some(appid)
+                        && apps.contains(&appid) && overlay_gfx == Some(appid)
                         && c.get_window_attributes(w).ok().and_then(|r| r.reply().ok())
                             .is_some_and(|r| r.map_state == MapState::VIEWABLE);
                     if request == OVERLAY && !valid_overlay {
@@ -859,7 +907,7 @@ fn run(ready: Option<PathBuf>, base: bool, have_notifier: bool) {
                     crate::input::padgate::tick();
                 }
                 let game_before = policy.requested_game;
-                let lifecycle_layer = policy.update(&apps, Instant::now());
+                let lifecycle_layer = policy.update_with_game_presence(&apps, Instant::now(), crate::backend::has_game_reaper);
                 let exit_intent = game_exit_intent(last_intent, game_before, policy.requested_game, &apps, gfx_app);
                 if let Some(next) = exit_intent {
                     let published = publish_exit_intent(&INTENT, last_intent, next);
@@ -1266,6 +1314,26 @@ mod tests {
         assert_eq!(p.request(STEAM_UI, 0, &[BP_APPID, 42], now), Some(vec![STEAM_APPID, BP_APPID]));
         assert_eq!(p.repair_layer(&[STEAM_APPID, BP_APPID], &[BP_APPID, STEAM_APPID, 42]), None);
         assert_eq!(p.update(&[BP_APPID, 42, STEAM_APPID], now), None);
+    }
+
+    #[test]
+    fn a_missing_window_does_not_retire_a_live_game_or_its_overlay() {
+        let now = Instant::now();
+        let mut policy = LayerPolicy::default();
+        let intent = next_intent(0, OVERLAY, 42);
+        policy.request(OVERLAY, 42, &[BP_APPID, 42], now);
+        let missing = [BP_APPID];
+        assert_eq!(policy.update_with_game_presence(&missing, now, |_| false), None);
+        let later = now + Duration::from_secs(2);
+        assert_eq!(policy.update_with_game_presence(&missing, later, |id| id == 42), None);
+        assert_eq!(game_exit_intent(intent, Some(42), policy.requested_game, &missing, None), None);
+        assert_eq!(policy.preferred_layer(), [42, BP_APPID]);
+        assert_eq!(policy.update_with_game_presence(&[BP_APPID, 42], later, |_| true), None);
+        assert_eq!(policy.handover_retry(&[BP_APPID, 42], Some(BP_APPID), later), Some(vec![42, BP_APPID]));
+
+        assert_eq!(policy.update_with_game_presence(&missing, later, |_| true), None);
+        assert_eq!(policy.update_with_game_presence(&missing, later + Duration::from_secs(1), |_| false), Some(vec![BP_APPID]));
+        assert_eq!(game_exit_intent(intent, Some(42), policy.requested_game, &missing, None).unwrap() & 7, u64::from(HOME));
     }
 
     #[test]

@@ -3,10 +3,12 @@
 pub use steam_data::Game;
 pub mod steam_pipe;
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+
 
 #[derive(Debug, Clone)]
 pub enum SteamPage { Store, StoreApp(u32), Friends, Downloads, Settings, Achievements(u32), Properties(u32), Controller(u32), Screenshots, Keyboard }
@@ -64,58 +66,129 @@ pub fn open(page: SteamPage) -> Result<()> { open_url(&url_for(&page)) }
 
 // ------------------------------------------------------------ running game
 
-fn proc_pids() -> Vec<u32> {
-    fs::read_dir("/proc").map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()).unwrap_or_default()
-}
-
-/// Parse a reaper command line (NUL separated): `... reaper SteamLaunch AppId=123 -- ...`.
+/// Parse the executable and the Steam launch prefix, before any game arguments.
 pub fn parse_reaper_cmdline(cmdline: &[u8]) -> Option<u32> {
-    let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
-    if !args.first().map(|a| a.ends_with(b"reaper")).unwrap_or(false) { return None; }
-    let i = args.iter().position(|a| *a == b"SteamLaunch")?;
-    let a = std::str::from_utf8(args.get(i + 1)?).ok()?;
-    app_id_from(a.strip_prefix("AppId=")?)
-}
-fn app_id_from(s: &str) -> Option<u32> {
-    let v: u64 = s.parse().ok()?;
-    // non-Steam shortcuts may be given as full 64-bit game ids
-    Some(if v > u32::MAX as u64 { (v >> 32) as u32 } else { v as u32 }).filter(|v| *v != 0)
-}
-fn reaper_pid_and_app() -> Option<(u32, u32)> {
-    proc_pids().into_iter().find_map(|pid| {
-        let c = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-        parse_reaper_cmdline(&c).map(|app| (pid, app))
-    })
+    let mut args = cmdline.split(|b| *b == 0);
+    if args.next()?.rsplit(|b| *b == b'/').next()? != b"reaper"
+        || args.next()? != b"SteamLaunch"
+    {
+        return None;
+    }
+    let raw: u64 = std::str::from_utf8(args.next()?).ok()?.strip_prefix("AppId=")?.parse().ok()?;
+    if args.next()? != b"--" {
+        return None;
+    }
+    let executable = args.next()?.rsplit(|b| *b == b'/').next()?;
+    if executable.is_empty() || matches!(executable, b"steam" | b"steam.exe" | b"installscript" | b"runasadmin") {
+        return None;
+    }
+    let id = match u32::try_from(raw) {
+        Ok(id) => id,
+        // Steam's shortcut GameID carries the AppID in the upper 32 bits.
+        Err(_) if raw as u32 == 0x0200_0000 => (raw >> 32) as u32,
+        Err(_) => return None,
+    };
+    (id != 0).then_some(id)
 }
 
-pub fn running_game() -> Option<u32> {
-    if let Some((_, app)) = reaper_pid_and_app() { return Some(app); }
-    // fallback: environment of any own process (SteamAppId / SteamGameId)
-    proc_pids().into_iter().find_map(|pid| {
-        let env = fs::read(format!("/proc/{pid}/environ")).ok()?;
-        for kv in env.split(|b| *b == 0) {
-            let s = std::str::from_utf8(kv).ok()?;
-            if let Some(v) = s.strip_prefix("SteamGameId=").or_else(|| s.strip_prefix("SteamAppId=")) {
-                if let Some(id) = app_id_from(v) { return Some(id); }
-            }
+fn reaper_app(pid: u32, uid: u32) -> Option<u32> {
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    let c = fs::read(proc.join("cmdline")).ok()?;
+    let id = parse_reaper_cmdline(&c)?;
+    (fs::metadata(proc).ok()?.uid() == uid).then_some(id)
+}
+
+fn proc_pids() -> Result<impl Iterator<Item = u32>> {
+    Ok(fs::read_dir("/proc")?.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()))
+}
+
+fn reapers() -> Result<BTreeMap<u32, Vec<u32>>> {
+    let mut apps = BTreeMap::<u32, Vec<u32>>::new();
+    let uid = unsafe { libc::geteuid() };
+    for pid in proc_pids()? {
+        if let Some(app) = reaper_app(pid, uid) {
+            apps.entry(app).or_default().push(pid);
         }
-        None
+    }
+    Ok(apps)
+}
+
+/// Candidate AppIDs from all active Steam launches. The caller checks app type and account.
+pub fn running_game_apps() -> Result<Vec<u32>> {
+    Ok(reapers()?.into_keys().collect())
+}
+
+/// Single candidate for the session's foreign-Steam-UI guard.
+pub fn running_game() -> Option<u32> {
+    running_game_apps().ok()?.into_iter().next()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProcStat {
+    parent: u32,
+    started: u64,
+}
+
+fn proc_stat(pid: u32) -> Option<ProcStat> {
+    let s = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = s.get(s.rfind(')')? + 2..)?.split_whitespace();
+    Some(ProcStat {
+        parent: fields.nth(1)?.parse().ok()?,
+        started: fields.nth(17)?.parse().ok()?,
     })
 }
 
-fn pgid_of(pid: u32) -> Option<u32> {
-    let s = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &s[s.rfind(')')? + 2..]; // after "(comm) "
-    rest.split_whitespace().nth(2)?.parse().ok() // state ppid pgrp
+/// Walk the process tree of the selected app's reapers. Other Steam launches
+/// can share a process group, so group membership alone cannot authorize a signal.
+fn stop_targets(
+    app_id: u32,
+    apps: &BTreeMap<u32, Vec<u32>>,
+    stats: &HashMap<u32, ProcStat>,
+) -> Vec<u32> {
+    let Some(roots) = apps.get(&app_id) else { return Vec::new() };
+    let other_roots: HashSet<_> = apps.iter().filter(|(id, _)| **id != app_id)
+        .flat_map(|(_, pids)| pids.iter().copied()).collect();
+    let mut children = HashMap::<u32, Vec<u32>>::new();
+    for (&pid, stat) in stats {
+        children.entry(stat.parent).or_default().push(pid);
+    }
+    let mut pending: Vec<_> = roots.iter().map(|&pid| (pid, false)).collect();
+    let mut seen = HashSet::new();
+    let mut targets = Vec::new();
+    while let Some((pid, children_visited)) = pending.pop() {
+        if children_visited {
+            targets.push(pid);
+        } else if seen.insert(pid) && !other_roots.contains(&pid) {
+            // Children first, before their reaper can exit and they are reparented.
+            pending.push((pid, true));
+            pending.extend(children.get(&pid).into_iter().flatten().map(|&child| (child, false)));
+        }
+    }
+    targets
 }
 
-/// SIGTERM the process group of the running game's `reaper`.
-pub fn kill_running_game() -> Result<()> {
-    let (pid, _) = reaper_pid_and_app().ok_or_else(|| Error::new(ErrorKind::NotFound, "no game running"))?;
-    if deck_system::guard::deny(&format!("kill game pid {pid}")) { return Ok(()); }
-    let target = match pgid_of(pid) { Some(g) if g > 1 => format!("-{g}"), _ => pid.to_string() };
-    let st = Command::new("kill").args(["-TERM", "--", &target]).stdin(Stdio::null()).status()?;
-    if st.success() { Ok(()) } else { Err(Error::new(ErrorKind::Other, format!("kill {target} failed"))) }
+pub fn kill_running_game(app_id: u32) -> Result<()> {
+    if deck_system::guard::deny(&format!("kill game appid {app_id}")) { return Ok(()); }
+    let stats: HashMap<_, _> = proc_pids()?.filter_map(|pid| Some((pid, proc_stat(pid)?))).collect();
+    let mut apps = reapers()?;
+    for pids in apps.values_mut() {
+        pids.retain(|pid| stats.get(pid).is_some_and(|expected| proc_stat(*pid) == Some(*expected)));
+    }
+    let targets = stop_targets(app_id, &apps, &stats);
+    if targets.is_empty() {
+        return Err(Error::new(ErrorKind::NotFound, "no reaper for selected game"));
+    }
+    let mut failure = None;
+    for pid in targets {
+        // Skip a vanished or reused PID between enumeration and dispatch.
+        let Some(expected) = stats.get(&pid) else { continue };
+        if proc_stat(pid).is_none_or(|current| current.started != expected.started) { continue; }
+        if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
+            let error = Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) { failure = Some(error); }
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 // ------------------------------------------------------------ downloads
@@ -212,6 +285,24 @@ mod tests {
         let c = b"/home/deck/.steam/root/ubuntu12_32/reaper\0SteamLaunch\0AppId=227300\0--\0/bin/true\0";
         assert_eq!(parse_reaper_cmdline(c), Some(227300));
         assert_eq!(parse_reaper_cmdline(b"/usr/bin/bash\0SteamLaunch\0AppId=1\0"), None);
+    }
+    #[test]
+    fn shortcut_game_id_and_bare_reaper_prefix() {
+        assert_eq!(parse_reaper_cmdline(b"reaper\0SteamLaunch\0AppId=12884901888033554432\0--\0game\0"), Some(3_000_000_000));
+        assert_eq!(parse_reaper_cmdline(b"reaper\0SteamLaunch\0AppId=4294967297\0--\0game\0"), None);
+        assert_eq!(parse_reaper_cmdline(b"not-a-reaper\0SteamLaunch\0AppId=1\0--\0game\0"), None);
+        assert_eq!(parse_reaper_cmdline(b"reaper\0other\0SteamLaunch\0AppId=1\0--\0game\0"), None);
+        assert_eq!(parse_reaper_cmdline(b"reaper\0SteamLaunch\0AppId=1\0--\0/steam/installscript\0"), None);
+    }
+
+    #[test]
+    fn stop_scopes_all_reapers_and_descendants_to_the_selected_app() {
+        let apps = BTreeMap::from([(42, vec![111, 121]), (43, vec![130, 113])]);
+        let stats = [(111, 100), (112, 111), (113, 111), (114, 113), (121, 100), (122, 121), (130, 100), (131, 130)]
+            .into_iter().map(|(pid, parent)| (pid, ProcStat { parent, started: 0 })).collect();
+        let targets = stop_targets(42, &apps, &stats);
+        assert_eq!(targets, [122, 121, 112, 111]);
+        assert!(stop_targets(99, &apps, &stats).is_empty());
     }
     #[test]
     fn acf() {

@@ -134,7 +134,6 @@ pub struct Status {
     pub profiles: Vec<String>,
     pub tdp: Option<(u32, u32, u32)>,
     pub gpu_clock: Option<(bool, Option<u32>, u32, u32)>,
-    pub running: Option<u32>,
     pub mic: Option<f32>,
     pub airplane: Option<bool>,
     /// SystemStoragStore.m_msgSettings.is_display_brightness_available (Steam hides the brightness section without it)
@@ -781,7 +780,6 @@ fn gather_status(ds: &DataSource) -> Status {
         profiles: if open { ds.profiles() } else { Vec::new() },
         tdp: open.then(|| ds.tdp()).flatten(),
         gpu_clock: open.then(|| ds.gpu_clock()).flatten(),
-        running: steam_control::running_game(),
         mic: open.then(mic_volume).flatten(),
         airplane: open.then(airplane).flatten(),
         brightness_avail: open.then(brightness_available).flatten(),
@@ -1215,16 +1213,6 @@ impl App {
             let observed = self.qm.st.brightness.map(|v| (v, false));
             if let Some(value) = brightness_readback(&mut self.qm.st, observed, popup_visible) {
                 self.level_update_value(value);
-            }
-        }
-        // without the bridge the running game comes from the process scan
-        if !self.live.bridge_up {
-            let run: Vec<u32> = self.qm.st.running.into_iter().collect();
-            if run != self.live.running {
-                self.live.running = run;
-                self.recompute_recent();
-                self.home_refresh();
-                self.refresh_game_page();
             }
         }
         self.sync_status();

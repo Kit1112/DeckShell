@@ -174,12 +174,12 @@ impl App {
     }
 
     pub fn build_menu(&mut self) {
+        let selected = self.sm.acts.get(self.sm.focus).copied();
         let mut v: Vec<(String, &'static str, MenuAct)> = vec![];
         // running games first (Steam: RunningApps block, A resumes)
         for &id in &self.live.running {
-            if let Some(&gi) = self.gidx.get(&id) {
-                v.push((self.games()[gi].name.clone(), "library", MenuAct::Running(id)));
-            }
+            let name = self.gidx.get(&id).map_or_else(|| id.to_string(), |&gi| self.games()[gi].name.clone());
+            v.push((name, "library", MenuAct::Running(id)));
         }
         v.extend([
             (t_or("#MainTabsHome", i18n::tr_ref("steam_menu.home")), "home", MenuAct::Home),
@@ -215,12 +215,16 @@ impl App {
         self.sm.acts = v.into_iter().map(|x| x.2).collect();
         let ui = self.ui();
         let st = ui.global::<SteamMenuState>();
-        st.set_running_count(self.live.running.iter().filter(|id| self.gidx.contains_key(id)).count() as i32);
+        st.set_running_count(self.live.running.len() as i32);
         let running = self.sm.acts.iter().take_while(|a| matches!(a, MenuAct::Running(_))).count();
         st.set_row_y(ModelRc::new(VecModel::from((0..items.len()).map(|i| row_y(i, running)).collect::<Vec<_>>())));
         st.set_content_h(content_height(items.len(), running));
         st.set_items(ModelRc::new(VecModel::from(items)));
-        self.sm.focus = self.sm.focus.min(self.sm.acts.len() - 1);
+        self.sm.focus = selected.and_then(|act| self.sm.acts.iter().position(|&a| a == act))
+            .unwrap_or_else(|| self.sm.focus.min(self.sm.acts.len() - 1));
+        if selected.is_some() && self.sm.acts.get(self.sm.focus).copied() != selected {
+            self.sm.game_column = false;
+        }
         st.set_focus(if self.pad_mode { self.sm.focus as i32 } else { -1 });
         self.menu_focus_visible();
         self.menu_tree();
@@ -233,7 +237,7 @@ impl App {
         let running = matches!(self.sm.acts.get(self.sm.focus), Some(MenuAct::Running(_)));
         st.set_game_visible(self.sm.open && running);
         let title = match self.sm.acts.get(self.sm.focus) {
-            Some(MenuAct::Running(id)) => self.gidx.get(id).map(|&gi| self.games()[gi].name.clone()).unwrap_or_default(),
+            Some(MenuAct::Running(id)) => self.gidx.get(id).map(|&gi| self.games()[gi].name.clone()).unwrap_or_else(|| id.to_string()),
             _ => String::new(),
         };
         st.set_game_title(title.into());

@@ -27,6 +27,17 @@ D="${XDG_DATA_HOME:-$HOME/.local/share}/deckshell"
 mkdir -p "$D/bin" "$D/lib" "$D/session"
 install -m 0755 "$BIN" "$D/bin/deckshell.new" && mv -f "$D/bin/deckshell.new" "$D/bin/deckshell"
 install -m 0755 "$ROOT/session/deckshell-run" "$D/bin/deckshell-run"
+# Controller glyph cache (the app reads glyphs only from $D/glyphs, never from Steam or the network at run time).
+# Copied from this host's Steam install; refuses to install an empty cache.
+GSRC="${DECKSHELL_STEAM:-$HOME/.local/share/Steam}/controller_base/images/api"
+if [ -d "$GSRC" ]; then
+    rm -rf "$D/glyphs.new" && mkdir -p "$D/glyphs.new"
+    for v in dark light knockout; do [ -d "$GSRC/$v" ] && cp -r "$GSRC/$v" "$D/glyphs.new/$v"; done
+    [ -d "$D/glyphs.new/knockout" ] || { echo "no knockout glyphs in $GSRC" >&2; rm -rf "$D/glyphs.new"; exit 1; }
+    rm -rf "$D/glyphs" && mv "$D/glyphs.new" "$D/glyphs"
+elif [ ! -d "$D/glyphs/knockout" ]; then
+    echo "no glyph source $GSRC and no cache in $D/glyphs" >&2; exit 1
+fi
 # all runtime libs (asound, udev, fontconfig, freetype...) exist on the SteamOS host: nothing bundled.
 # Any .so dropped into $D/lib is picked up by deckshell-run via LD_LIBRARY_PATH.
 for f in deckshell-session.sh session-log.py power-recover.sh held-button.py install.sh uninstall.sh install-root.sh uninstall-root.sh rollback.sh dropin.conf.in; do

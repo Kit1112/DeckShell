@@ -3,7 +3,7 @@
 import os
 import sys
 
-LIMIT = 1024 * 1024
+LIMIT = 4 * 1024 * 1024
 path = sys.argv[1]
 
 # Read bounded chunks even if a child writes an exceptionally long line.

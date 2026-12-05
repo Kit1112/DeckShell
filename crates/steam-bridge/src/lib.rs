@@ -66,9 +66,7 @@ impl Bridge {
     pub fn connect() -> Result<Bridge> {
         let b = Bridge::lazy();
         let c = Conn::open(b.inner.port)?;
-        let lock_started = std::time::Instant::now();
         *b.inner.conn.lock().unwrap() = Some(c);
-        bridge_diag("bridge_mutex_wait", serde_json::json!({"wait_ms":lock_started.elapsed().as_millis(),"operation":"connect"}));
         Ok(b)
     }
 
@@ -87,7 +85,8 @@ impl Bridge {
         let lock_started = std::time::Instant::now();
         let mut g = self.inner.conn.lock().unwrap();
         let lock_wait = lock_started.elapsed();
-        if lock_wait > Duration::from_millis(25) {
+        static LAST_WAIT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        if lock_wait > Duration::from_millis(25) && transport::diagnostic_sample(&LAST_WAIT) {
             bridge_diag("bridge_mutex_wait", serde_json::json!({"wait_ms":lock_wait.as_millis(),"operation":"eval"}));
         }
         for attempt in 0..2 {
@@ -146,6 +145,15 @@ impl Bridge {
     }
     pub fn running_apps(&self) -> Result<Vec<u32>> {
         parse_ids(&self.eval_json(js::RUNNING)?)
+    }
+
+    /// Sample the list and its active account in the same JS context turn.
+    pub fn running_apps_for_account(&self) -> Result<Option<(u32, Vec<u32>)>> {
+        let v = self.eval_json(js::RUNNING_FOR_ACCOUNT)?;
+        let Some(account) = v["account"].as_u64().and_then(|id| u32::try_from(id).ok()).filter(|&id| id != 0) else {
+            return Ok(None);
+        };
+        Ok(Some((account, parse_ids(&v["ids"])?)))
     }
 
     /// Scale position 0..1 of Steam's display callback; `None` until Steam has reported one.

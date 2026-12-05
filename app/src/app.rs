@@ -142,6 +142,63 @@ mod overlay_timing_tests {
         assert!(!overlay_close_must_wait(true, OVERLAY_CLOSE_HOLD));
         assert!(!overlay_close_must_wait(false, Duration::ZERO));
     }
+
+    #[test]
+    fn steam_forgetting_a_live_game_keeps_its_open_menu_and_resume() {
+        // The gamescope intents and menu scopes are process-wide. Isolate the
+        // real App fixture from the workspace's other Slint tests.
+        const CHILD: &str = "DECKSHELL_RUNNING_GAME_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::overlay_timing_tests::steam_forgetting_a_live_game_keeps_its_open_menu_and_resume", "--nocapture"])
+                .env(CHILD, "1").env("DECKSHELL_DRYRUN", "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        assert!(crate::actions::dryrun());
+        use crate::screens::steam_menu::MenuAct;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { renderer_name: Some("software".into()), mock_time: true, ..Default::default() },
+        ))).unwrap();
+        let ui = crate::AppWindow::new().unwrap();
+        let ds = Arc::new(DataSource::new());
+        let loader = Loader::start(ds.clone(), 0);
+        let mut app = App::new(ui.as_weak(), ds, Arc::new(Library::default()), loader);
+        let id = 42;
+        let catalog = crate::backend::LibData {
+            account: 1,
+            apps: vec![steam_bridge::App { appid: id, app_type: 1, visible: true,
+                installed: true, display_name: "Running test game".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        app.on_backend(Update::Library(Box::new(catalog.clone())));
+        app.on_backend(Update::Running { account: 1, ids: vec![id] });
+        app.on_backend(Update::GameProcesses(crate::running::Processes { reapers: vec![id], ..Default::default() }));
+        app.game_overlay = Some(id);
+        app.toggle_side();
+        assert!(app.sm.open && app.game_overlay_requested);
+
+        app.on_backend(Update::Running { account: 1, ids: vec![] });
+        app.on_backend(Update::Connected(false));
+        app.on_backend(Update::Connected(true));
+        app.on_backend(Update::Library(Box::new(crate::backend::LibData { apps: vec![], ..catalog })));
+        app.on_backend(Update::Running { account: 1, ids: vec![] });
+        assert_eq!(app.game_overlay, Some(id));
+        assert!(app.sm.open);
+        assert_eq!(app.sm.acts.first(), Some(&MenuAct::Running(id)));
+        assert_eq!(app.primary_kind(app.gidx[&id]), game::Primary::Resume);
+        assert_eq!(app.hm.recent.first(), app.gidx.get(&id));
+        assert!(app.live.running_sources.retained_by_reaper(id));
+
+        // The exit confirmation still refers to this game. When its last
+        // reaper exits independently, close the confirmation and the overlay.
+        app.menu_confirm_show(MenuAct::ExitRunning(id));
+        app.on_backend(Update::GameProcesses(Default::default()));
+        assert!(app.live.running.is_empty());
+        assert_eq!(app.game_overlay, None);
+        assert!(!app.sm.open);
+        assert_eq!(app.sm.confirm, None);
+    }
 }
 
 fn cap(kind: Kind) -> usize {
@@ -172,6 +229,8 @@ fn changed_art_kinds<'a>(old: &'a steam_data::Art, new: &'a steam_data::Art) -> 
 pub struct Live {
     pub bridge_up: bool,
     pub running: Vec<u32>,
+    running_sources: crate::running::Running,
+    running_cards: HashSet<u32>,
     pub downloads: Option<steam_bridge::Downloads>,
     pub unread: u32,
     pub system: Option<steam_bridge::SystemInfo>,
@@ -193,6 +252,7 @@ pub struct App {
     game_overlay_requested: bool,
     game_overlay_clearing: bool,
     game_overlay_since: Option<Instant>,
+    game_overlay_inactive_since: Option<Instant>,
     /// The last menu over the game closed at this moment; the game gets the screen back once the
     /// close animation has played (see `OVERLAY_CLOSE_HOLD`).
     game_overlay_closing: Option<Instant>,
@@ -337,6 +397,8 @@ impl App {
     pub fn new(ui: slint::Weak<AppWindow>, ds: Arc<DataSource>, lib: Arc<Library>, loader: Loader) -> App {
         let gidx = lib.games.iter().enumerate().map(|(i, g)| (g.app_id, i)).collect();
         let tabs = library::load_tabs(&lib);
+        let mut live = Live::default();
+        live.running_sources.switch_account(lib.active_user);
         App {
             ui,
             ds,
@@ -344,12 +406,13 @@ impl App {
             lib,
             extras: Default::default(),
             bridge_recent: vec![],
-            live: Live::default(),
+            live,
             header_profile: Default::default(),
             game_overlay: None,
             game_overlay_requested: false,
             game_overlay_clearing: false,
             game_overlay_since: None,
+            game_overlay_inactive_since: None,
             game_overlay_closing: None,
             suppress_orphan_since: None,
             overlay_diag: (None, false, false, false),
@@ -405,7 +468,12 @@ impl App {
     pub fn page(&self) -> i32 {
         self.router.page()
     }
-    pub fn act(&self, a: Act) {
+    pub fn act(&self, mut a: Act) {
+        if let Act::Stop(id) = a {
+            if self.live.running_sources.retained_by_reaper(id) {
+                a = Act::StopLocal(id);
+            }
+        }
         if let Act::Install(id) = a {
             return crate::screens::defer(move |app| crate::screens::install::open(app, id));
         }
@@ -521,7 +589,7 @@ impl App {
                 // Explicit demo fixture for offline menu navigation, never a
                 // fallback for missing production running-app data.
                 if let Some(id) = self.games().first().map(|g| g.app_id) {
-                    self.on_backend(Update::Running(vec![id]));
+                    self.set_running(vec![id]);
                 }
                 return;
             }
@@ -579,13 +647,36 @@ impl App {
             Update::Connected(up) => {
                 crate::diag::log("backend.connection",serde_json::json!({"up":up,"previous":self.live.bridge_up}));
                 self.live.bridge_up = up;
+                if !up {
+                    self.live.running_sources.steam = None;
+                    self.reconcile_running();
+                }
                 eprintln!("[deckshell] bridge {}", if up { "connected (primary data source)" } else { "disconnected (steam-data fallback)" });
             }
             Update::Library(d) => {
                 self.ds.library_received();
                 self.sync_library_status();
                 crate::diag::log("backend.library",serde_json::json!({"apps":d.apps.len(),"art":d.art.len(),"recent":d.recent,"account_known":d.account!=0}));
-                let (lib, extras) = crate::model::from_bridge(&self.base, &d);
+                let (mut lib, extras) = crate::model::from_bridge(&self.base, &d);
+                let sources = &mut self.live.running_sources;
+                sources.switch_account(lib.active_user);
+                sources.app_types = d.apps.iter().filter(|app| app.is_shortcut || app.app_type != 0)
+                    .map(|app| (app.appid, app.is_game())).collect();
+                // Keep the game record available to Home, the menu and the card
+                // while a same-account library snapshot omits a running game.
+                self.live.running_cards.clear();
+                if lib.active_user == self.lib.active_user {
+                    let visible: HashSet<_> = lib.games.iter().map(|g| g.app_id).collect();
+                    for game in &self.lib.games {
+                        let id = game.app_id;
+                        if !visible.contains(&id) && sources.locally_running(id)
+                            && sources.app_types.get(&id) != Some(&false)
+                        {
+                            self.live.running_cards.insert(id);
+                            lib.games.push(game.clone());
+                        }
+                    }
+                }
                 if d.account != 0 && self.base.active_user != Some(d.account) {
                     // Media, screenshots and controller file paths use base. Move
                     // that snapshot to the confirmed live identity as one unit.
@@ -598,15 +689,19 @@ impl App {
                 }
                 self.bridge_recent = d.recent.clone();
                 self.apply_library(lib, extras);
+                self.reconcile_running();
+                if self.sm.open { self.build_menu(); }
             }
-            Update::Running(ids) => {
-                self.live.running = ids;
-                self.sync_overlays();
-                self.recompute_recent();
-                self.home_refresh();
-                self.refresh_game_page();
-                self.update_bg();
-                self.update_hint();
+            Update::Running { account, ids } => {
+                let sources = &mut self.live.running_sources;
+                if sources.account == Some(account) {
+                    sources.steam = Some(ids);
+                    self.reconcile_running();
+                }
+            }
+            Update::GameProcesses(processes) => {
+                self.live.running_sources.processes = processes;
+                self.reconcile_running();
             }
             Update::Downloads(d) => {
                 self.live.downloads = Some(*d);
@@ -698,6 +793,44 @@ impl App {
         self.refresh_game_page();
         self.update_bg();
         self.on_downloads_data();
+    }
+
+    fn reconcile_running(&mut self) {
+        let same_account = self.base.active_user == self.lib.active_user;
+        let shortcuts = self.lib.games.iter().chain(self.base.games.iter().filter(|_| same_account))
+            .filter(|g| g.kind == steam_data::GameKind::Shortcut).map(|g| g.app_id).collect();
+        let running = self.live.running_sources.reconcile(&self.live.running, &shortcuts);
+        self.set_running(running);
+    }
+
+    fn set_running(&mut self, running: Vec<u32>) {
+        if self.live.running == running { return; }
+        self.live.running = running;
+        // A process snapshot can arrive after Steam already published a catalog
+        // without the game. Keep its file-based card for the duration of the launch.
+        let removed: HashSet<_> = self.live.running_cards.iter().copied()
+            .filter(|id| !self.live.running.contains(id)).collect();
+        self.live.running_cards.retain(|id| !removed.contains(id));
+        let added: Vec<_> = self.base.games.iter().filter(|g| {
+            self.base.active_user == self.lib.active_user && self.is_running(g.app_id) && !self.gidx.contains_key(&g.app_id)
+        }).cloned().collect();
+        if !removed.is_empty() || !added.is_empty() {
+            let mut lib = (*self.lib).clone();
+            lib.games.retain(|g| !removed.contains(&g.app_id));
+            self.live.running_cards.extend(added.iter().map(|g| g.app_id));
+            lib.games.extend(added);
+            self.apply_library(lib, (*self.extras).clone());
+        }
+        if matches!(self.sm.confirm, Some(crate::screens::steam_menu::MenuAct::ExitRunning(id)) if !self.is_running(id)) {
+            self.dismiss_confirm();
+        }
+        self.sync_overlays();
+        if self.sm.open { self.build_menu(); }
+        self.recompute_recent();
+        self.home_refresh();
+        self.refresh_game_page();
+        self.update_bg();
+        self.update_hint();
     }
 
     pub fn is_running(&self, id: u32) -> bool {
@@ -1110,14 +1243,18 @@ impl App {
         let mut requested = self.game_overlay;
         if let Some(id) = requested {
             if !self.live.running.contains(&id) {
+                crate::diag::log("overlay.game_missing", serde_json::json!({
+                    "appid": id, "running": self.live.running, "steam": self.live.running_sources.steam,
+                    "reapers": self.live.running_sources.processes.reapers,
+                }));
                 self.game_overlay_clearing = true;
                 self.game_overlay = None;
                 self.game_overlay_requested = false;
                 self.game_overlay_since = None;
                 self.sm.open = false;
+                self.sm.game_column = false;
                 self.qm.open = false;
-                self.ui().global::<crate::SteamMenuState>().set_open(false);
-                self.ui().global::<crate::QamState>().set_open(false);
+                self.dismiss_confirm();
                 crate::gamescope::request_reclaim();
                 requested = None;
             } else if !self.overlay_surface_open() {
@@ -1144,12 +1281,17 @@ impl App {
                 ui.window().request_redraw();
                 self.game_overlay_requested = true;
                 self.game_overlay_since = Some(Instant::now());
-            } else if crate::gamescope::overlay_rejected() || (!crate::gamescope::overlay_active()
-                && self.game_overlay_since.is_some_and(|t| t.elapsed() > Duration::from_secs(3)))
+                self.game_overlay_inactive_since = self.game_overlay_since;
+            } else if crate::gamescope::overlay_active() {
+                self.game_overlay_since = None;
+                self.game_overlay_inactive_since = None;
+            } else if crate::gamescope::overlay_rejected() || self.game_overlay_inactive_since
+                .get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3)
             {
                 self.game_overlay_clearing = true;
-                // Failed alpha/focus negotiation is not a usable menu. Reclaim the
-                // ordinary shell instead of leaving an invisible input overlay.
+                // If overlay negotiation fails, the ordinary shell can still
+                // show the menu and let the owner resume the running game.
+                crate::diag::log("overlay.focus_unavailable", serde_json::json!({"appid": id}));
                 self.game_overlay = None;
                 self.game_overlay_requested = false;
                 self.game_overlay_since = None;

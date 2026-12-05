@@ -33,6 +33,7 @@ mod model;
 mod nav;
 mod plugins;
 mod router;
+mod running;
 mod screens;
 mod setters;
 mod sgdb;
@@ -166,6 +167,7 @@ fn main() {
     // steam-bridge on a worker thread: connects, loads everything, follows change events (steam-data stays the fallback)
     backend::spawn_battery();
     account_flow::recover_on_start();
+    backend::spawn_game_processes(ds.is_mock());
     backend::spawn();
     with_app(|a| {
         notifications::prepare(&a.ui());
