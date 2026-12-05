@@ -32,6 +32,8 @@ import { AnimPageState, AnimItem } from "screens/anim_page.slint";
 export { AnimPageState, AnimItem }
 import { InternetState, WifiRow, WifiDRow } from "screens/internet.slint";
 export { InternetState, WifiRow, WifiDRow }
+import { ControllerSessionCover, ControllerSessionState } from "screens/controller_session.slint";
+export { ControllerSessionState }
 import { SettingsScreen, SettingsState } from "screens/settings.slint";
 import { ControllerDevicesState, DeviceRow, DeviceAxis } from "screens/controller_devices.slint";
 export { ControllerDevicesState, DeviceRow, DeviceAxis }
@@ -157,6 +159,7 @@ export component AppWindow inherits Window {
         LaunchSplash { x: 0px; y: 0px; width: root.width; height: root.height; }
         // idle screensaver (task 518, src/idle.rs): above everything but the test-mode banner
         IdleCover { x: 0px; y: 0px; width: root.width; height: root.height; }
+        ControllerSessionCover { width: root.width; height: root.height; }
         if root.dry-run: Rectangle {
             x: 0px; y: 0px; width: root.width; height: 52px; background: #c51c24;
             accessible-role: text; accessible-label: root.dry-run-label;

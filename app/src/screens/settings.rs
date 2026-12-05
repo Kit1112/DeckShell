@@ -14,6 +14,7 @@ pub(super) mod text_wrap;
 #[path = "controller_devices.rs"]
 pub(crate) mod controller_devices;
 
+use super::deck_as_controller;
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -245,6 +246,7 @@ pub fn rail_step(cursor: usize, focus: usize, n: usize, a: Action) -> RailStep {
 #[derive(Default)]
 pub struct State {
     pub(crate) devices: controller_devices::State,
+    pub(crate) deck_controller: deck_as_controller::State,
     pub pages: Vec<Page>,
     /// the shown page (route)
     pub focus: usize,
@@ -305,6 +307,9 @@ fn load_pages() -> Vec<Page> {
     if out.is_empty() {
         out.push(Page { id: "System".into(), label: t_or("#Settings_Page_System", i18n::tr_ref("settings.system")) });
     }
+    let index = out.iter().position(|p| p.id.eq_ignore_ascii_case(controller_devices::PAGE))
+        .map_or(out.len(), |index| index + 1);
+    out.insert(index, Page { id: deck_as_controller::PAGE.into(), label: deck_as_controller::tr("title") });
     out
 }
 
@@ -313,7 +318,7 @@ fn load_pages() -> Vec<Page> {
 fn rail_group(id: &str) -> u8 {
     match id.to_ascii_lowercase().as_str() {
         "system" | "internet" | "storage" | "bluetooth" => 0,
-        "display" | "power" | "audio" | "controller" | "keyboard" | "customization" | "accessibility" | "security" => 1,
+        "display" | "power" | "audio" | "controller" | deck_as_controller::PAGE | "keyboard" | "customization" | "accessibility" | "security" => 1,
         "notifications" | "friends" | "downloads" | "cloud" | "ingame" | "compatibility" | "family" | "remoteplay" | "gamerecording" => 2,
         _ => 3,
     }
@@ -338,13 +343,30 @@ pub fn wire(ui: &AppWindow) {
         a.sync_settings(&p);
     }));
     controller_devices::wire(ui);
+    deck_as_controller::wire(ui);
     super::anim_page::wire(ui);
     super::internet::wire(ui);
-    ui.global::<SettingsState>().on_content_activated(|i| super::defer(move |a| {
-        a.se.zone = 1;
-        a.se.cf = Some(i as usize);
-        a.settings_activate(i as usize);
-    }));
+    ui.global::<SettingsState>().on_content_activated(|i| {
+        let i = i as usize;
+        // A broker reply can reorder remembered devices before the deferred
+        // click runs. Keep the token (including the host address) from the tap.
+        let controller_row = crate::with_app(|a| {
+            (a.se.page_id() == deck_as_controller::PAGE).then(|| a.se.rows.get(i).map(|row| row.tok.clone()))
+        }).flatten();
+        super::defer(move |a| {
+            let i = match (a.se.page_id() == deck_as_controller::PAGE, controller_row) {
+                (true, Some(Some(token))) => {
+                    let Some(index) = a.se.rows.iter().position(|row| row.tok == token && row.f) else { return };
+                    index
+                }
+                (false, None) => i,
+                _ => return,
+            };
+            a.se.zone = 1;
+            a.se.cf = Some(i);
+            a.settings_activate(i);
+        });
+    });
     // screens that have no wire_all entry (screens/mod.rs is not ours) hook their callbacks here
     super::media::wire(ui);
     super::search::wire(ui);
@@ -639,6 +661,7 @@ impl App {
         }
         self.se.cursor = self.se.focus;
         let page_id = self.se.page_id();
+        if page_id != deck_as_controller::PAGE { self.controller_render(); }
         if page_id == controller_devices::PAGE {
             super::anim_page::leave();
             super::internet::leave(self);
@@ -679,6 +702,10 @@ impl App {
         super::internet::leave(self);
         super::bluetooth::leave(self);
         super::anim_page::leave();
+        if page_id == deck_as_controller::PAGE {
+            self.open_controller_settings();
+            return;
+        }
         if page_id == "storage" {
             self.se.storage = None;
             self.se.storage_selected = None;
@@ -909,7 +936,16 @@ impl App {
                 if matches!(r.k, 2 | 4) { row.on = -1; }
                 if r.tok == recording_settings::SAVE_STATUS { row.label = i18n::tr_ref("settings.save_the_settings_on_steam").into(); }
             }
-            if self.se.page_id() != "storage" && self.se.page_id() != power_page::PAGE {
+            if self.se.page_id() == deck_as_controller::PAGE {
+                row.desc = r.desc.as_str().into();
+                if r.k == 1 { row.sub = "tight".into(); }
+                if matches!(r.k, 29 | 30) {
+                    let (label, desc) = power_page::card_texts(r);
+                    row.shift = label.into();
+                    if r.k == 29 { row.desc = desc.into(); }
+                }
+            }
+            if !matches!(self.se.page_id().as_str(), "storage" | power_page::PAGE | deck_as_controller::PAGE) {
                 // Reflow the legacy 1.2x content into the space beside the 360px rail.
                 row.x = (395.5 + (r.x * SC - 323.6) * 0.93).into();
                 row.w = (r.w * SC * 0.93).into();
@@ -938,7 +974,7 @@ impl App {
         recording_settings::render_menu(&self.ui(), &self.se);
         st.set_is_anim(false);
         st.set_is_internet(false);
-        st.set_is_recording(matches!(self.se.page_id().as_str(), "gamerecording" | power_page::PAGE));
+        st.set_is_recording(matches!(self.se.page_id().as_str(), "gamerecording" | power_page::PAGE | deck_as_controller::PAGE));
         st.set_is_storage(self.se.page_id() == "storage");
         st.set_storage_modal(self.se.storage_sort_menu);
         st.set_storage_modal_start(option_start.unwrap_or(0) as i32);
@@ -977,6 +1013,10 @@ impl App {
     /// and the snapshot is updated so the page keeps the value; buttons run their action.
     pub fn settings_activate(&mut self, i: usize) {
         let Some(r) = self.se.rows.get(i).cloned() else { return };
+        if self.se.page_id() == deck_as_controller::PAGE {
+            self.controller_select(&r, r.f);
+            return;
+        }
         if self.se.page_id() == "gamerecording" && self.se.recording_write.is_some() { self.toast(i18n::tr_ref("settings.waiting_to_save_settings_on_steam")); return; }
         if self.se.page_id() == "gamerecording" && self.recording_dropdown(&r) { return; }
         if self.se.page_id() == power_page::PAGE && self.power_activate(&r) { return; }

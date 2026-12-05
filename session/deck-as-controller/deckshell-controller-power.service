@@ -1,0 +1,32 @@
+[Unit]
+Description=DeckShell controller Steam idle timer companion
+Before=deckshell-controller.service
+
+[Service]
+Type=simple
+User=deck
+ExecStart=/var/lib/deckshell-controller-tools/deckshell-controller-power
+ExecStopPost=/var/lib/deckshell-controller-tools/deckshell-controller-power restore
+StateDirectory=deckshell-controller-power
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

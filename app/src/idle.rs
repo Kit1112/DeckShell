@@ -261,10 +261,27 @@ thread_local! {
 /// UI thread, once at start-up: the 250 ms tick, the settings poll and the window-event hook (keyboard / pointer / touch).
 pub fn init(ui: &AppWindow) {
     touch();
-    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+    use slint::winit_030::{winit::event::{ElementState, TouchPhase, WindowEvent}, EventResult, WinitWindowAccessor};
     ui.window().on_winit_window_event(|_, ev| {
         let input = matches!(ev, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
             | WindowEvent::Touch(_) | WindowEvent::CursorMoved { .. });
+        use crate::screens::deck_as_controller;
+        if input && deck_as_controller::screen_blanked() {
+            if matches!(ev, WindowEvent::Touch(t) if t.phase == TouchPhase::Ended)
+                || matches!(ev, WindowEvent::MouseInput { state: ElementState::Released, .. }) {
+                touch();
+                deck_as_controller::wake_screen();
+            }
+            return EventResult::PreventDefault;
+        }
+        if input && deck_as_controller::owns_input() {
+            // Let the touch exit through even if DeckShell's idle cover is up.
+            return if matches!(ev, WindowEvent::KeyboardInput { .. }) {
+                EventResult::PreventDefault
+            } else {
+                EventResult::Propagate
+            };
+        }
         if input && swallow() { EventResult::PreventDefault } else { EventResult::Propagate }
     });
     GLUE.with(|g| {
@@ -278,8 +295,10 @@ pub fn init(ui: &AppWindow) {
 impl App {
     /// One tick of the idle machine (UI thread).
     pub fn idle_tick(&mut self) {
-        // A game, the store or a launch cover owns the screen, or a power animation plays: constant activity.
-        let busy = !self.live.running.is_empty() || self.shell_hidden() || crate::launch_splash::active();
+        // The controller broker reserves the sleep timers while Keep the Deck awake is active.
+        let controller_awake = !crate::actions::dryrun()
+            && std::path::Path::new(deck_as_controller::KEEP_AWAKE_MARKER).exists();
+        let busy = controller_awake || !self.live.running.is_empty() || self.shell_hidden() || crate::launch_splash::active();
         let (resume, ac, ui) = GLUE.with(|g| {
             let mut g = g.borrow_mut();
             let (now, wall) = (Instant::now(), SystemTime::now());

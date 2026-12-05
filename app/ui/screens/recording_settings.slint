@@ -42,7 +42,7 @@ export component RecordingSettingsRows inherits Rectangle {
         }
         if r.kind == 4 && r.role != "radio" && r.role != "checkbox": Rectangle {
             Text { x: 12px; width: parent.width - 40px; height: parent.height; text: r.label; color: focused ? #0e141b : (r.on < 0 ? #8b929a : #dcdedf); font-size: 19.2px; vertical-alignment: center; overflow: elide; }
-            Text { x: parent.width - 25px; width: 18px; height: parent.height; text: r.on < 0 ? "" : "⌄"; color: focused ? #0e141b : #8b929a; vertical-alignment: center; }
+            Text { x: parent.width - 25px; width: 18px; height: parent.height; text: r.on < 0 || r.role == "push-button" ? "" : "⌄"; color: focused ? #0e141b : #8b929a; vertical-alignment: center; }
         }
         if r.kind == 4 && r.role == "checkbox": Rectangle {
             Text { x: 12px; width: parent.width - 90px; height: parent.height; text: r.label; color: focused ? #0e141b : #dcdedf; font-size: 19.2px; vertical-alignment: center; overflow: elide; }

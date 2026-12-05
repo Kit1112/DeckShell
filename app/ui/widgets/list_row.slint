@@ -23,7 +23,7 @@ export component ListRow inherits Rectangle {
     if root.has-icon: Icon { x: Tokens.menu-icon-x * root.style-scale; y: (parent.height - self.s) / 2; src: root.icon; s: Tokens.menu-icon-size * root.style-scale; c: root.focused ? Tokens.menu-item-focus : Tokens.menu-item; }
     Text {
         x: (root.has-icon ? Tokens.menu-label-x : Tokens.menu-icon-x) * root.style-scale; height: parent.height; text: root.label; vertical-alignment: center;
-        color: root.focused ? Tokens.menu-item-focus : Tokens.menu-item; font-size: Tokens.menu-label-size * root.style-scale; font-weight: Tokens.menu-label-weight; overflow: elide; width: parent.width - 120px * root.style-scale;
+        color: root.focused ? Tokens.menu-item-focus : Tokens.menu-item; font-size: Tokens.menu-label-size * root.style-scale; font-weight: Tokens.menu-label-weight; overflow: elide; width: root.value == "" ? parent.width - self.x - 20px * root.style-scale : parent.width - 120px * root.style-scale;
     }
     Text { x: parent.width - self.width - 20px * root.style-scale; width: 200px * root.style-scale; height: parent.height; text: root.value; horizontal-alignment: right; vertical-alignment: center; color: Tokens.accent; font-size: Tokens.menu-label-size * root.style-scale; font-weight: 700; }
     TouchArea { clicked => { root.clicked(); } }

@@ -150,11 +150,15 @@ pub(super) fn render_menu(ui: &AppWindow, state: &State) {
     st.set_options(ModelRc::new(VecModel::from(start.map(|start| state.rows[start..].iter().enumerate().map(|(i,r)| { let mut row = to_grow(r, 0); row.y = (i as f32 * h).into(); row.x = 0.; row.w = w; row.h = h; row }).collect::<Vec<_>>()).unwrap_or_default())));
 }
 impl App {
-    pub(super) fn close_recording_menu(&mut self) {
+    pub(in crate::screens) fn close_recording_menu(&mut self) {
         let token = self.se.recording_menu.take().map(|m| m.0);
         self.se.rows.retain(|r| !r.tok.starts_with("recording-option:"));
         self.se.cf = token.and_then(|t| self.se.rows.iter().position(|r| r.tok == t));
-        self.push_settings();
+        if self.se.page_id() == super::deck_as_controller::PAGE {
+            self.controller_render();
+        } else {
+            self.push_settings();
+        }
     }
     pub(super) fn recording_dropdown(&mut self, row: &PRow) -> bool {
         if let Some(index) = row.tok.strip_prefix("recording-option:").and_then(|s| s.parse::<usize>().ok()) {

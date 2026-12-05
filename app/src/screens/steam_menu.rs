@@ -34,6 +34,8 @@ pub enum MenuAct {
     /// running game at the top of the menu (A resumes it)
     Running(u32),
     ExitRunning(u32),
+    ControllerUsbMode(bool),
+    ControllerUsbRestart,
 }
 
 #[derive(Default)]
@@ -368,8 +370,18 @@ impl App {
             MenuAct::StockSteam => ("#DeckShell_StockSteam", i18n::tr_ref("steam_menu.bring_back_the_standard_steam")),
             _ => ("#SwitchToDesktop", i18n::tr_ref("steam_menu.on_the_desktop")),
         };
+        use super::deck_as_controller::tr as controller_text;
+        let controller = match act {
+            MenuAct::ControllerUsbMode(enabled) => Some((
+                controller_text(if enabled { "usb_enable" } else { "usb_disable" }),
+                controller_text(if enabled { "usb_enable_warning" } else { "usb_disable_warning" }),
+                controller_text("apply"),
+            )),
+            MenuAct::ControllerUsbRestart => Some((controller_text("restart_now"), controller_text("restart_warning"), controller_text("restart"))),
+            _ => None,
+        };
         self.sm.confirm = Some(act);
-        self.sm.confirm_focus = 0;
+        self.sm.confirm_focus = usize::from(controller.is_some());
         let ui = self.ui();
         let st = ui.global::<SteamMenuState>();
         st.set_confirm_title(t_or(tok, fb).into());
@@ -382,7 +394,13 @@ impl App {
         } else { "".into() });
         st.set_confirm_ok(if exit { t_or("#Button_Confirm", i18n::tr_ref("steam_menu.confirm")).into() } else { t_or("#Button_OK", i18n::tr_ref("steam_menu.ok")).into() });
         st.set_confirm_cancel(t_or("#Button_Cancel", i18n::tr_ref("steam_menu.cancel")).into());
-        st.set_confirm_focus(0);
+        if let Some((title, description, ok)) = controller {
+            st.set_confirm_title(title.into());
+            st.set_confirm_description(description.into());
+            st.set_confirm_ok(ok.into());
+            st.set_confirm_cancel(controller_text("cancel").into());
+        }
+        st.set_confirm_focus(self.sm.confirm_focus as i32);
         st.set_confirm_open(true);
         crate::sound::play(crate::sound::Snd::ShowModal);
         self.update_hint();
@@ -409,6 +427,8 @@ impl App {
         }
         match act {
             MenuAct::ExitRunning(id) => self.exit_running_game(id),
+            MenuAct::ControllerUsbMode(enabled) => self.controller_usb_confirm(enabled),
+            MenuAct::ControllerUsbRestart => self.controller_usb_restart(),
             MenuAct::Shutdown => self.act(Act::Power(PowerAction::Shutdown)),
             MenuAct::Restart => self.act(Act::Power(PowerAction::Restart)),
             MenuAct::Desktop => self.act(Act::Power(PowerAction::Desktop)),
@@ -538,7 +558,7 @@ impl App {
                 self.menu_sync_game();
                 return;
             }
-            MenuAct::ExitRunning(_) => return,
+            MenuAct::ExitRunning(_) | MenuAct::ControllerUsbMode(_) | MenuAct::ControllerUsbRestart => return,
             // Sleep is immediate in Steam; Shutdown / Restart / Switch to desktop ask first
             MenuAct::Sleep => self.act(Act::Power(PowerAction::Sleep)),
             MenuAct::Restart | MenuAct::Shutdown | MenuAct::Desktop | MenuAct::StockSteam => {

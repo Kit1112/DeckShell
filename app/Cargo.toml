@@ -11,6 +11,7 @@ steam-assets = { path = "../crates/steam-assets" }
 steam-control = { path = "../crates/steam-control" }
 steam-auth = { path = "../crates/steam-auth" }
 qrcodegen = "1.8"   # QR-вход в Steam (src/screens/account_auth.rs): чистый Rust, без зависимостей
+deck-as-controller = { path = "../crates/deck-as-controller" }
 deck-system = { path = "../crates/deck-system" }
 media = { path = "../crates/media" }
 battery-logic = { path = "../crates/battery-logic" }

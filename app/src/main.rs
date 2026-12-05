@@ -170,6 +170,7 @@ fn main() {
     backend::spawn_game_processes(ds.is_mock());
     backend::spawn();
     with_app(|a| {
+        a.start_controller_settings();
         notifications::prepare(&a.ui());
         a.schedule_native_recording_poll();
         if !crate::actions::dryrun() { a.poll_capture_events(); }

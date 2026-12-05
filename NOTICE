@@ -6,3 +6,13 @@ copying, forking and sharing; no commercial use.
 Third-party components keep their own licenses (Rust crates: see Cargo.lock; Slint: https://slint.dev/terms-and-conditions).
 Steam(R), Steam Deck(R) and SteamOS(R) and related interface assets/glyphs/strings belong to Valve Corporation and other rights holders;
 no ownership is claimed, and any part (or the whole repository) will be removed at a rights holder's request.
+
+DeckShell includes a Rust port of report formats and controller behaviour from
+Deck as Controller 0.6.8 by jmedina21 and contributors, distributed under MIT.
+Upstream: https://github.com/jmedina21/deck-as-controller
+
+Upstream acknowledges SrStylus for the 2026 Steam Controller profile, wired
+Windows and Android DualSense compatibility, and SnakeTheDev for diagnosing
+the USB serial requirement on Windows. The upstream DualSense USB report
+descriptor was recorded by nondebug (https://github.com/nondebug/dualsense).
+See THIRD_PARTY for the upstream license.

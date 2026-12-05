@@ -1,0 +1,59 @@
+import { Tokens } from "../tokens.slint";
+
+export global ControllerSessionState {
+    in property <bool> session-visible;
+    in property <bool> connected;
+    in property <bool> blank;
+    in property <string> screen-label;
+    in property <string> stop-label;
+    in property <string> hold-hint;
+    in property <string> status;
+    callback toggle-screen();
+    callback stop();
+}
+
+component SessionButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    border-radius: 2px;
+    background: touch.pressed ? #ffffff : #43464d;
+    accessible-role: button;
+    accessible-label: root.label;
+    Text {
+        text: root.label; width: root.width - 18px; x: 9px; height: root.height;
+        horizontal-alignment: center; vertical-alignment: center;
+        font-size: 19px; color: touch.pressed ? #0e141b : Tokens.text;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component ControllerSessionCover inherits Rectangle {
+    if ControllerSessionState.session-visible && !ControllerSessionState.blank: Rectangle {
+        y: parent.height - 60px; width: parent.width; height: 60px;
+        background: #23262e;
+        TouchArea { }
+        HorizontalLayout {
+            padding-left: 22px; padding-right: 22px; padding-top: 6px; padding-bottom: 6px; spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                text: ControllerSessionState.status == "" ? ControllerSessionState.hold-hint : ControllerSessionState.status;
+                color: Tokens.text; font-size: 18px; vertical-alignment: center; overflow: elide;
+            }
+            if ControllerSessionState.connected: SessionButton {
+                width: min(250px, root.width * 0.33); label: ControllerSessionState.screen-label;
+                clicked => { ControllerSessionState.toggle-screen(); }
+            }
+            SessionButton {
+                width: min(270px, root.width * 0.38); label: ControllerSessionState.stop-label;
+                clicked => { ControllerSessionState.stop(); }
+            }
+        }
+    }
+    if ControllerSessionState.blank: Rectangle {
+        width: parent.width; height: parent.height;
+        background: black;
+        accessible-role: button;
+        accessible-label: ControllerSessionState.screen-label;
+        TouchArea { clicked => { ControllerSessionState.toggle-screen(); } }
+    }
+}

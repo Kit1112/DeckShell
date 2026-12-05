@@ -1,0 +1,21 @@
+[package]
+name = "deck-as-controller"
+autobins = false
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+crc32fast = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zbus = "5.19"
+steam-bridge = { path = "../steam-bridge" }
+
+[[bin]]
+name = "deckshell-controllerd"
+path = "src/bin/controllerd/main.rs"
+
+[[bin]]
+name = "deckshell-controller-power"
+path = "src/bin/controller-power.rs"

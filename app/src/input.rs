@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU32, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::screens::hotkeys;
+use crate::screens::{deck_as_controller, hotkeys};
 use gilrs::{Axis, Button, EventType, Gilrs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,8 +190,10 @@ pub fn analog_dir() -> bool {
 /// DECKSHELL_NAV=steam (default): the Steam focus engine (`crate::nav`) gets the press first; it declines while no screen
 /// has registered nav nodes, so legacy per-screen handling keeps working until a screen is ported.
 fn send_rep(a: Action, is_repeat: bool, analog: bool) {
+    if deck_as_controller::owns_input() { return; }
     let generation = crate::anim::player::ACTIVE_GEN.load(Ordering::Relaxed);
     let _ = slint::invoke_from_event_loop(move || {
+        if deck_as_controller::owns_input() { return; }
         let fresh = !is_repeat && generation == crate::anim::player::ACTIVE_GEN.load(Ordering::Relaxed);
         if crate::anim::consume_input("pad", fresh) { return; }
         // the screensaver is up: this press only wakes it (idle timers, task 518)
@@ -526,6 +528,7 @@ pub fn spawn_hidraw() {
         let mut rep = Repeat::default();
         let (mut stick_l, mut stick_r) = (None::<Action>, None::<Action>);
         let mut hk = crate::screens::hotkeys::Machine::new();
+        let mut qam_exit = ControllerExit::default();
         let mut pad_input: [OskPadInput; 2] = Default::default();
         let mut left_trigger_click = false;
         let diag_pads = osk_pad_diag_enabled();
@@ -535,15 +538,29 @@ pub fn spawn_hidraw() {
         loop {
             match rx.recv_timeout(Duration::from_millis(15)) {
                 Ok(rep_buf) => {
-                    let Some(st) = parse_deck_report(&rep_buf) else { continue };
+                    let Some(mut st) = parse_deck_report(&rep_buf) else { continue };
+                    if deck_as_controller::owns_input() {
+                        prev.clear();
+                        hk = hotkeys::Machine::new();
+                        rep.cur = None;
+                        first_report = true;
+                        qam_exit = ControllerExit::default();
+                        continue;
+                    }
+                    if qam_exit.report(deck_as_controller::armed(), st.down.contains(&DeckBtn::Qam), Instant::now()) {
+                        st.down.retain(|button| *button != DeckBtn::Qam);
+                    }
+                    if qam_exit.tick(Instant::now()) {
+                        deck_as_controller::hold_stop();
+                    }
                     HIDRAW_ACTIVE.store(true, Ordering::Relaxed);
                     if crate::recording_mic::report("deck", st.down.iter().map(|b| format!("Deck:{b:?}")).collect(), true) {
                         prev = st.down.clone(); first_report = false; rep.set(None, false); continue;
                     }
-                    // A reconnect can report buttons already held. While an animation owns
-                    // input, establish a baseline rather than inventing a new press.
+                    // A reconnect can report buttons already held. Establish a baseline during
+                    // an animation or a controller session before handling new presses.
                     if std::mem::replace(&mut first_report, false)
-                        && crate::anim::player::INPUT_MODE.load(Ordering::Relaxed) != 0 {
+                        && (crate::anim::player::INPUT_MODE.load(Ordering::Relaxed) != 0 || deck_as_controller::armed()) {
                         prev = st.down.clone();
                         stick_l = stick_dir(st.lx, st.ly, None);
                         stick_r = stick_dir(st.rx, st.ry, None);
@@ -726,6 +743,9 @@ pub fn spawn_hidraw() {
                     prev = st.down;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if qam_exit.tick(Instant::now()) {
+                        deck_as_controller::hold_stop();
+                    }
                     rep.tick();
                     hk_dispatch(hk.tick(now_ms()));
                 }
@@ -738,6 +758,34 @@ pub fn spawn_hidraw() {
         PAD_HELD.store(0, Ordering::Relaxed);
         std::thread::sleep(Duration::from_secs(2));
     });
+}
+
+#[derive(Default)]
+struct ControllerExit {
+    pressed: Option<Instant>,
+    sent: bool,
+}
+
+impl ControllerExit {
+    fn report(&mut self, armed: bool, down: bool, now: Instant) -> bool {
+        if !down {
+            *self = Self::default();
+            false
+        } else if armed || self.pressed.is_some() {
+            self.pressed.get_or_insert(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> bool {
+        if !self.sent && self.pressed.is_some_and(|start| now.duration_since(start) >= Duration::from_secs(2)) {
+            self.sent = true;
+            return true;
+        }
+        false
+    }
 }
 
 // A report can contain both edges. Establish the modifier before processing a
@@ -773,6 +821,7 @@ fn hk_btn(b: DeckBtn) -> Option<hotkeys::Btn> {
 }
 
 fn hk_dispatch(outs: Vec<hotkeys::Out>) {
+    if outs.is_empty() || deck_as_controller::owns_input() { return; }
     for o in outs {
         if matches!(o, hotkeys::Out::Chord(hotkeys::Chord::RecordToggle)) {
             crate::diag::log("record_input.hotkey", serde_json::json!({"output":"RecordToggle","dispatch":"ui_thread"}));
@@ -781,7 +830,11 @@ fn hk_dispatch(outs: Vec<hotkeys::Out>) {
             hotkeys::Out::SteamMenu => send(Action::Steam),
             hotkeys::Out::Qam => send(Action::Qam),
             o => {
-                let _ = slint::invoke_from_event_loop(move || { crate::with_app(|app| app.hotkey_out(o)); });
+                let _ = slint::invoke_from_event_loop(move || {
+                    if !deck_as_controller::owns_input() {
+                        crate::with_app(|app| app.hotkey_out(o));
+                    }
+                });
             }
         }
     }
@@ -1077,4 +1130,18 @@ mod chord_transition_tests {
         }
         assert_eq!(outputs, vec![hotkeys::Out::Chord(hotkeys::Chord::RecordToggle)]);
     }
+}
+
+#[test]
+fn controller_exit_reserves_qam_until_release_and_fires_once() {
+    let mut exit = ControllerExit::default();
+    let now = Instant::now();
+    assert!(!exit.report(false, true, now));
+    assert!(exit.report(true, true, now));
+    assert!(!exit.tick(now + Duration::from_millis(1999)));
+    assert!(exit.tick(now + Duration::from_secs(2)));
+    assert!(!exit.tick(now + Duration::from_secs(3)));
+    assert!(exit.report(false, true, now + Duration::from_secs(4)));
+    assert!(!exit.report(false, false, now + Duration::from_secs(4)));
+    assert!(!exit.report(false, true, now + Duration::from_secs(5)));
 }

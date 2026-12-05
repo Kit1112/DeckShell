@@ -103,7 +103,7 @@ pub fn settings_rail_icon(page: &str) -> Option<&'static str> {
     Some(match page.to_ascii_lowercase().as_str() {
         "system" => "Rail-SteamDeck", "internet" => "WirelessNetwork-4", "storage" => "Rail-HardDrive", "bluetooth" => "Rail-Bluetooth",
         "display" | "interface" => "Rail-Display", "power" => "Rail-Lightning", "audio" => "Rail-AudioVolumeIcon",
-        "controller" => "Rail-ControllerStatus", "keyboard" => "Rail-Keyboard", "customization" => "Rail-CustomizeSteamDeck",
+        "controller" | "deckascontroller" => "Rail-ControllerStatus", "keyboard" => "Rail-Keyboard", "customization" => "Rail-CustomizeSteamDeck",
         "accessibility" => "Rail-Accessibility", "notifications" => "Rail-ExclamationPoint", "friends" => "Rail-Friends",
         "downloads" => "Rail-Download", "cloud" => "Rail-CloudSync", "family" => "Rail-FamilySharing", "remoteplay" => "Rail-RemotePlay",
         "home" => "Rail-Home", "library" => "Rail-Library", "store" => "Rail-ShoppingCart", "ingame" => "Rail-InGame",

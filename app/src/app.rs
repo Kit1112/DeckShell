@@ -486,6 +486,10 @@ impl App {
         }
         // Play/Resume cover (task 330): a real launch only; a dry run never starts the game.
         if let Act::Launch { app_id, .. } = a {
+            if self.controller_blocks_launch() {
+                self.toast(&crate::screens::deck_as_controller::tr("stop_before_game"));
+                return;
+            }
             if !actions::dryrun() {
                 crate::launch_splash::begin(app_id);
             }
@@ -806,6 +810,7 @@ impl App {
     fn set_running(&mut self, running: Vec<u32>) {
         if self.live.running == running { return; }
         self.live.running = running;
+        self.controller_game_changed();
         // A process snapshot can arrive after Steam already published a catalog
         // without the game. Keep its file-based card for the duration of the launch.
         let removed: HashSet<_> = self.live.running_cards.iter().copied()
@@ -1137,6 +1142,7 @@ impl App {
         self.ui().global::<Shell>().set_page(route.page());
         self.dl.timer.stop();
         if !matches!(route, Route::Settings(_)) {
+            self.controller_render();
             crate::screens::settings::controller_devices::leave(self);
             crate::screens::bluetooth::leave(self);
         }
@@ -1386,7 +1392,7 @@ impl App {
         self.update_hint();
     }
 
-    pub fn toast(&mut self, msg: &str) {
+    pub fn toast(&self, msg: &str) {
         crate::notifications::enqueue(&self.ui(), crate::notifications::Event::message(msg), !self.live.running.is_empty());
     }
 
@@ -1400,6 +1406,7 @@ impl App {
     pub fn handle_pad(&mut self, a: Action) { self.handle_pad_repeat(a, false); }
 
     pub fn handle_pad_repeat(&mut self, a: Action, is_repeat: bool) {
+        if crate::screens::deck_as_controller::owns_input() { return; }
         if crate::anim::consume_input("pad", !is_repeat) {
             return;
         }
@@ -1409,6 +1416,7 @@ impl App {
     }
 
     pub fn on_key(&mut self, text: &str, ctrl: bool, _repeat: bool) -> bool {
+        if crate::screens::deck_as_controller::owns_input() { return true; }
         if crate::input::pad_busy() {
             // Steam "lizard mode" echo of a Deck button as a key: already handled via hidraw.
             return true;

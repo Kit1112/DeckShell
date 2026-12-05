@@ -41,6 +41,7 @@ pub mod properties;
 pub mod qam;
 pub mod search;
 pub mod settings;
+pub mod deck_as_controller;
 pub mod steam_menu;
 
 #[path = "../hotkeys/mod.rs"]
