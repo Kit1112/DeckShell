@@ -1173,7 +1173,10 @@ impl App {
             MenuKind::Tile(gi) => {
                 let g = &self.games()[gi];
                 let installed = g.installed || g.kind == GameKind::Shortcut;
-                if installed {
+                if self.is_running(g.app_id) {
+                    // A running game resumes; Play here would send a second RunGame (task 629).
+                    items.push(it(t_or("#GameAction_ResumeGameInProgress", i18n::tr_ref("game.resume")), 1, false, false, MenuAct::Launch(gi)));
+                } else if installed {
                     items.push(it(t_or("#GameAction_Play", i18n::tr_ref("library.play")), 1, false, false, MenuAct::Launch(gi)));
                 } else {
                     items.push(it(t_or("#GameAction_Install", i18n::tr_ref("library.install")), 2, false, false, MenuAct::Install(gi)));
@@ -1316,7 +1319,12 @@ impl App {
             MenuAct::Launch(gi) => {
                 self.close_menu();
                 let g = &self.games()[gi];
-                self.act(Act::Launch { app_id: g.app_id, rungame: g.rungame_id() });
+                let (id, rungame) = (g.app_id, g.rungame_id());
+                if self.is_running(id) {
+                    self.resume_running_game(id);
+                } else {
+                    self.act(Act::Launch { app_id: id, rungame });
+                }
                 return;
             }
             MenuAct::Install(gi) => {
