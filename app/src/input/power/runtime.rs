@@ -19,10 +19,15 @@ fn ctl(args: &[&str]) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&o.stdout).trim().into())
 }
 
+/// How long the interface may stay busy before it counts as hung. The first load of a big library blocks it for 3.3 s
+/// (303 games, second Deck, 2026-12-23): the old limit of 3 s restarted DeckShell there, and two restarts in a row mean stock.
+/// Power presses wait in the device queue meanwhile.
+const UI_HUNG: Duration = Duration::from_secs(12);
+
 fn ui_call(f: impl FnOnce() + Send + 'static) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(1);
     slint::invoke_from_event_loop(move || { f(); let _ = tx.send(()); }).map_err(io::Error::other)?;
-    rx.recv_timeout(Duration::from_secs(3)).map_err(io::Error::other)
+    rx.recv_timeout(UI_HUNG).map_err(io::Error::other)
 }
 
 struct Owner { device: Device, gate: PowerGate, marker: PathBuf }
