@@ -43,6 +43,7 @@ export global SettingsState {
     in property <string> content-pad: "B";
     callback activate(int);
     callback content-activated(int);
+    callback content-slid(int, float); // click on the track of a slider card, 0..1
 }
 
 export component SettingsScreen inherits Page {
@@ -112,7 +113,7 @@ export component SettingsScreen inherits Page {
             // power page: stock title is 32px bold (cap height 23 px on the 1280x800 capture), other pages keep the legacy size
             Text { x: 330px * 1.1985; y: (RecordingSettingsState.power ? 98.5px : 74px * 1.1985) - page-viewport.y; text: SettingsState.page-title; color: #ffffff; font-size: RecordingSettingsState.power ? 32px : 26.4px; font-weight: 700; }
             Text { visible: SettingsState.content.length == 0; x: 330px * 1.1985; y: 120px * 1.1985; text: SettingsState.empty-text; color: Tokens.text-dim; font-size: 18px; }
-            if SettingsState.is-recording: RecordingSettingsRows { x: 0px; y: -page-viewport.y; width: parent.width; height: SettingsState.content-h; rows: SettingsState.content; sel: SettingsState.cfocus; active: root.shown && SettingsState.zone == 1 && !RecordingSettingsState.open; activated(i) => { SettingsState.content-activated(i); } }
+            if SettingsState.is-recording: RecordingSettingsRows { x: 0px; y: -page-viewport.y; width: parent.width; height: SettingsState.content-h; rows: SettingsState.content; sel: SettingsState.cfocus; active: root.shown && SettingsState.zone == 1 && !RecordingSettingsState.open; activated(i) => { SettingsState.content-activated(i); } slid(i, at) => { SettingsState.content-slid(i, at); } }
             if SettingsState.is-anim: AnimPage { x: 0px; y: -page-viewport.y; width: parent.width; height: SettingsState.content-h + page-viewport.y; }
             if SettingsState.is-internet: InternetPage { x: 0px; y: -page-viewport.y; width: parent.width; height: SettingsState.content-h + page-viewport.y; }
             if !SettingsState.is-recording && !SettingsState.is-anim && !SettingsState.is-internet: GPageRows { x: 0px; y: -page-viewport.y; width: parent.width; height: SettingsState.content-h; rows: SettingsState.content; sel: SettingsState.cfocus; active: root.shown && SettingsState.zone == 1;
@@ -131,7 +132,7 @@ export component SettingsScreen inherits Page {
     }
     if root.shown && SettingsState.is-anim && AnimPageState.modal: AnimModal { width: root.width; height: root.height; }
     if root.shown && SettingsState.is-internet && InternetState.dialog-open: InternetDialog { width: root.width; height: root.height; }
-    if SettingsState.is-recording && RecordingSettingsState.open: RecordingSettingsMenu { x: 0px; y: 0px; width: root.width; height: RecordingSettingsState.power ? root.height - FooterState.bar-height : root.height; activated(i) => { SettingsState.content-activated(i); } }
+    if root.shown && RecordingSettingsState.open: RecordingSettingsMenu { x: 0px; y: 0px; width: root.width; height: RecordingSettingsState.power ? root.height - FooterState.bar-height : root.height; activated(i) => { SettingsState.content-activated(i); } }
     if SettingsState.storage-modal: Rectangle {
         width: root.width; height: root.height; background: #00000099;
         TouchArea { }

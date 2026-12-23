@@ -334,6 +334,8 @@ allow_bridge() {
 }
 start_steam() {
     allow_bridge
+    # nothing else bounds this file (Steam's console output, one file for all sessions)
+    [ "$(stat -c %s "$STATE_DIR/steam.log" 2>/dev/null || echo 0)" -gt 8388608 ] && mv -f "$STATE_DIR/steam.log" "$STATE_DIR/steam.log.old"
     # shellcheck disable=SC2086
     "$STEAM_BIN" $STEAM_SHELL_ARGS >>"$STATE_DIR/steam.log" 2>&1 &
     STEAM_PID=$!; log "steam (headless) pid=$STEAM_PID"
@@ -369,8 +371,11 @@ steam_tick() {
         return 0
     fi
     kill -0 "$STEAM_PID" 2>/dev/null && return 0   # starting, or inside Steam's own restart
-    hold_active && return 0
-    [ $((SECONDS - ${STEAM_LAST_START:--100})) -lt 5 ] && return 0
+    hold_active && { STEAM_DELAY=5; return 0; }
+    local since=$((SECONDS - ${STEAM_LAST_START:--100}))
+    [ "$since" -lt "${STEAM_DELAY:-5}" ] && return 0
+    # A Steam that dies at once would otherwise be started every 5 s until the battery is empty: 5, 10, 20, 40, 60 s.
+    if [ "$since" -lt $((${STEAM_DELAY:-5} + 20)) ]; then STEAM_DELAY=$((${STEAM_DELAY:-5} * 2)); [ "$STEAM_DELAY" -le 60 ] || STEAM_DELAY=60; else STEAM_DELAY=5; fi
     log "steam is not running while DeckShell is: starting it"; start_steam; STEAM_LAST_START=$SECONDS
 }
 supervise_steam() {   # until the UI unit ends; sets rc like `wait`

@@ -18,6 +18,15 @@ pub struct LibData {
     pub art: std::collections::HashMap<u32, ArtSet>,
     /// Active account id from the bridge (0 = unknown).
     pub account: u32,
+    /// Files in Steam's `librarycache`, looked up here on the worker: hundreds of directories on a cold disk would stop the UI.
+    pub local: std::collections::HashMap<u32, steam_data::Art>,
+}
+
+fn local_art(lib: &LibData) -> std::collections::HashMap<u32, steam_data::Art> {
+    let Some(root) = steam_data::default_root() else { return Default::default() };
+    let cache = root.join("appcache/librarycache");
+    lib.apps.iter().filter(|a| a.is_game() && a.visible && !lib.art.contains_key(&a.appid))
+        .map(|a| (a.appid, steam_data::art::librarycache(&cache, &a.appid.to_string()))).collect()
 }
 
 pub enum Update {
@@ -82,6 +91,7 @@ fn post_library_with_art(b: &Bridge, mut lib: LibData, cached: &mut Option<(u32,
         lib.art = art;
     }
     let first = cached.is_none();
+    lib.local = local_art(&lib);
     if !post(Update::Library(Box::new(lib.clone()))) {
         return false;
     }
@@ -94,6 +104,7 @@ fn post_library_with_art(b: &Bridge, mut lib: LibData, cached: &mut Option<(u32,
         if changed || first {
             lib.account = acct;
             lib.art = art.clone();
+            lib.local = local_art(&lib);
             *cached = Some((acct, art));
             return post(Update::Library(Box::new(lib)));
         }
@@ -152,6 +163,16 @@ fn poll_percent_pref() {
     }
 }
 
+/// The two of Steam's settings the shell itself obeys: [UI sounds, reduce motion]. Steam leaves a setting out while it
+/// holds its default (on, off).
+fn poll_shell_settings() {
+    let Some(b) = crate::actions::bridge() else { return };
+    if let Ok(v) = b.eval_json("(()=>{const c=window.settingsStore?.m_ClientSettings;return c?[c.enable_ui_sounds!==false,c.accessibility_reduce_motion===true]:null})()") {
+        if let Some(on) = v[0].as_bool() { crate::sound::set_ui_sounds(on); }
+        if let Some(on) = v[1].as_bool() { crate::screens::defer(move |a| a.set_reduce_motion(on)); }
+    }
+}
+
 /// Stock header `Tr`: region 1 (never region 2), `neverShowBatteryPercent` false, the full-battery hint is not drawn here.
 pub fn header_percent_shown(full: bool) -> bool {
     battery_logic::show_header_percent(PERCENT_PREF.load(std::sync::atomic::Ordering::Relaxed), false, 1, full, false)
@@ -176,6 +197,7 @@ pub fn spawn_battery() {
         loop {
             // stock BatteryPreferences, re-read every 2 s so a change made in Steam or on the Power page reaches the header
             if tick % 4 == 0 { poll_percent_pref(); }
+            if tick % 20 == 0 { poll_shell_settings(); }
             tick = tick.wrapping_add(1);
             let battery = deck_system::battery();
             let show = header_percent_shown(battery.as_ref().map(|b| b.full).unwrap_or(false));

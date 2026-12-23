@@ -22,6 +22,24 @@ pub fn write(what: &str, js: String) {
     });
 }
 
+/// One command the user waits for: `done` is shown once Steam has accepted it, otherwise that it did not work. Never replayed.
+pub fn write_and_tell(what: &'static str, js: String, done: String) {
+    if actions::dryrun() {
+        eprintln!("[deckshell] DRYRUN setter {what}: {js}");
+        return;
+    }
+    std::thread::spawn(move || {
+        let text = match actions::bridge().map(|b| b.eval_json_once(&js)) {
+            Some(Ok(_)) => { eprintln!("[deckshell] setter {what} ok"); done }
+            other => {
+                eprintln!("[deckshell] setter {what} failed: {other:?}");
+                steam_assets::i18n::tr("setters.steam_did_not_accept")
+            }
+        };
+        crate::screens::defer(move |a| a.toast(&text));
+    });
+}
+
 /// Write followed by a read of the stored value, on one worker thread at a time (writes from fast presses keep their order).
 /// `cb` runs on the UI thread with the read value (Null when the read or the bridge failed). DRYRUN only logs and never calls `cb`.
 pub fn write_then_read(what: &str, js: String, read_js: String, cb: impl FnOnce(&mut App, Value) + Send + 'static) {
@@ -162,3 +180,29 @@ pub fn friend_setting(key: &str, v: &Value) {
     write("friend-setting", format!("settingsStore.UpdateFriendSetting({},{})", js_str(key), v));
 }
 
+/// Settings -> Notifications, one target (1 feed, 2 mobile, 8 toast) of one type. Steam's own method only toggles, so
+/// the current value is compared first and a repeated call changes nothing.
+pub fn notification_target(kind: u32, bit: u32, on: bool) {
+    write("notification-target", notification_target_js(kind, bit, on));
+}
+fn notification_target_js(kind: u32, bit: u32, on: bool) -> String {
+    format!("(()=>{{const S=settingsStore,p=(S.notificationPreferences||[]).find(x=>x.notification_type==={kind});if(!p)throw new Error('no preference');\
+        if(((p.notification_targets&{bit})==={bit})!=={on})S.ToggleNotificationPreference({kind},{bit});return true}})()")
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bundle writes round numbers as `6e3`; a table made by reading digits only had lost those settings.
+    #[test]
+    fn round_field_numbers_are_in_the_table() {
+        for (key, n) in [("show_family_sharing_notifications", 3000), ("disable_all_toasts", 6000), ("enable_shader_precache", 8000), ("system_bluetooth_enabled", 24000)] {
+            let mut message = Vec::new();
+            varint(n << 3, &mut message);
+            message.push(1);
+            assert_eq!(encode_client_setting(key, &Value::Bool(true)), Some(b64(&message)), "{key}");
+        }
+    }
+}

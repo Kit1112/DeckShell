@@ -256,6 +256,8 @@ fn geo(a: &App, t: AType) -> Geo {
 }
 
 // ------------------------------------------------------------------ worker pool (thumbnails, previews, animations)
+use crate::loader::guarded;
+
 enum Job {
     Thumb { gen: u64, idx: usize, id: u64, url: String, full: String, animated: bool, w: u32, h: u32 },
     Local { gen: u64, slot: Slot, path: PathBuf, w: u32, h: u32 },
@@ -294,7 +296,13 @@ fn push_job(j: Job) {
     let p = pool();
     let mut g = p.q.lock().unwrap();
     if g.len() > 200 {
-        g.pop_front();
+        if let Some(Job::Thumb { gen, idx, id, .. }) = g.pop_front() {
+            // never decoded: let the tile ask again when it is on screen
+            post(move |_| {
+                let mut s = st();
+                if s.gen == gen { if let Some(it) = s.items.get_mut(idx).filter(|it| it.asset.id == id) { it.requested = false; } }
+            });
+        }
     }
     g.push_back(j);
     p.cv.notify_one();
@@ -363,15 +371,15 @@ fn run_job(j: Job) {
     match j {
         Job::Thumb { gen, idx, id, url, full, animated, w, h } => {
             // one job gives both the still (frame 0) and, for animated assets, the clip that plays in the tile
-            let clip = if animated { open_preview_clip(&url, &full, w, h) } else { None };
-            let buf = match &clip {
+            let clip = if animated { guarded(|| open_preview_clip(&url, &full, w, h)) } else { None };
+            let buf = guarded(|| match &clip {
                 Some(c) => clip_frame(c, 0),
                 None => thumb_file(&url).and_then(|p| decode_still(&p, w, h)),
-            };
+            });
             post(move |a| on_thumb(a, gen, idx, id, buf, clip));
         }
         Job::Local { gen, slot, path, w, h } => {
-            let buf = decode_still(&path, w, h);
+            let buf = guarded(|| decode_still(&path, w, h));
             post(move |a| on_local(a, gen, slot, buf));
         }
     }
@@ -1223,7 +1231,7 @@ fn open_actions(s: &mut St, a: &mut App) {
 fn handle_list(s: &mut St, a: &mut App, act: Action) {
     let n = s.list_rows_len(a);
     let kinds: Vec<i32> = a.ui().global::<SgdbState>().get_list_rows().iter().map(|r| r.kind).collect();
-    let mut step = |s: &mut St, d: i32| {
+    let step = |s: &mut St, d: i32| {
         let mut i = s.list_idx as i32 + d;
         while i >= 0 && (i as usize) < n && kinds[i as usize] == 2 {
             i += d;

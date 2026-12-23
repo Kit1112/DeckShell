@@ -259,6 +259,13 @@ pub struct Writer {
     since_key: u32,
 }
 
+/// Until `finish` has renamed it, the build file is garbage: a full disk or a failed decode must not leave hundreds of MB behind.
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
 impl Writer {
     pub fn create(dst: &Path, w: u32, h: u32) -> std::io::Result<Writer> {
         if let Some(d) = dst.parent() {
@@ -320,15 +327,10 @@ impl Writer {
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&hdr)?;
         file.sync_data().ok();
-        drop(self.f);
         std::fs::rename(&self.tmp, &self.dst)?;
-        Ok(self.dst)
+        Ok(self.dst.clone())
     }
-    pub fn abort(self) {
-        let tmp = self.tmp.clone();
-        drop(self.f);
-        let _ = std::fs::remove_file(tmp);
-    }
+    pub fn abort(self) {}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -367,12 +369,21 @@ impl Dsa {
         if n == 0 || index_off == 0 {
             return None;
         }
+        // sizes come from the file: check them against its length before allocating
+        let size = f.metadata().ok()?.len();
+        let fits = |off: u64, len: u64| off.checked_add(len).is_some_and(|end| end <= size);
+        if !fits(index_off, n as u64 * 16) || !audio_samples.checked_mul(2).is_some_and(|len| fits(audio_off, len)) || w == 0 || h == 0 || w > 8192 || h > 8192 {
+            return None;
+        }
         let mut raw = vec![0u8; n * 16];
         f.read_exact_at(&mut raw, index_off).ok()?;
-        let index = raw
+        let index: Vec<Entry> = raw
             .chunks_exact(16)
             .map(|c| Entry { off: u64::from_le_bytes(c[..8].try_into().unwrap()), clen: u32::from_le_bytes(c[8..12].try_into().unwrap()), pts_us: u32::from_le_bytes(c[12..16].try_into().unwrap()) })
             .collect();
+        if index.iter().any(|e| !fits(e.off, (e.clen & !DELTA) as u64)) {
+            return None;
+        }
         Some(Dsa { f, path: path.to_path_buf(), w, h, index, audio_off, audio_samples, duration_us })
     }
     pub fn has_audio(&self) -> bool {
@@ -446,8 +457,17 @@ pub fn ensure(dir: &Path, src: &Path, o: &Opts) -> Result<PathBuf, String> {
 /// Delete least recently used cache files until the directory is below `budget` bytes (files in `keep` survive).
 pub fn gc(dir: &Path, budget: u64, keep: &[PathBuf]) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
+    // builds cut short by a power-off or a restart
+    let rd: Vec<_> = rd.flatten().filter(|e| {
+        let builder = e.path().extension().and_then(|x| x.to_str()?.strip_prefix("tmp")?.parse::<u32>().ok());
+        let Some(pid) = builder.filter(|pid| *pid != std::process::id()) else { return true };
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_file(e.path());
+        }
+        false
+    }).collect();
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
-        .flatten()
+        .into_iter()
         .filter(|e| e.path().extension().map(|x| x == "dsa").unwrap_or(false))
         .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path())))
         .collect();
@@ -535,6 +555,44 @@ mod tests {
         let prev = out.clone();
         assert!(d.frame_into(2, &mut tmp, &mut out, Some(&prev)));
         assert_eq!(out, b);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn damaged_header_is_refused_without_allocating_what_it_claims() {
+        let dir = std::env::temp_dir().join(format!("dsa-bad-{}", std::process::id()));
+        let dst = dir.join("t.dsa");
+        let mut w = Writer::create(&dst, 4, 2).unwrap();
+        w.push(0, Some(&[7u8; 32])).unwrap();
+        w.finish(&[1, 2], 50_000).unwrap();
+        let good = std::fs::read(&dst).unwrap();
+        for (at, bytes) in [(16, &u32::MAX.to_le_bytes()[..]), (40, &u64::MAX.to_le_bytes()[..]), (40, &(1u64 << 40).to_le_bytes()[..]), (48, &(u64::MAX - 1).to_le_bytes()[..]), (8, &0u32.to_le_bytes()[..])] {
+            let mut bad = good.clone();
+            bad[at..at + bytes.len()].copy_from_slice(bytes);
+            std::fs::write(&dst, &bad).unwrap();
+            assert!(Dsa::open(&dst).is_none(), "field at {at}");
+        }
+        std::fs::write(&dst, &good).unwrap();
+        assert!(Dsa::open(&dst).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unfinished_builds_leave_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("dsa-tmp-{}", std::process::id()));
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        let mut w = Writer::create(&dir.join("a.dsa"), 4, 2).unwrap();
+        w.push(0, Some(&[7u8; 32])).unwrap();
+        assert_eq!(count(), 1);
+        drop(w); // a write error returns early
+        assert_eq!(count(), 0);
+        // killed while building: the next clean-up removes it; a build of this process or of a live one stays
+        for pid in [u32::MAX, std::process::id(), 1] {
+            std::fs::write(dir.join(format!("b.dsa.tmp{pid}")), b"x").unwrap();
+        }
+        gc(&dir, 1 << 30, &[]);
+        assert!(!dir.join(format!("b.dsa.tmp{}", u32::MAX)).exists());
+        assert_eq!(count(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

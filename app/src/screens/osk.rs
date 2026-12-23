@@ -861,7 +861,7 @@ impl App {
 
     /// Настройки клавиатуры читаются из Steam при каждом открытии (их меняют в настройках Steam); до ответа — прежние.
     fn osk_read_settings(&self) {
-        if (std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active()) {
+        if std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active() {
             return;
         }
         crate::setters::read(SETTINGS_JS.into(), |a, v| {

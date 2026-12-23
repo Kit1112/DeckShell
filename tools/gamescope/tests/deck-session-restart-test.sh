@@ -5,6 +5,7 @@ set -eu
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SCRIPT="$HERE/../deck-session-restart.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"; [ -n "${OLD_PID:-}" ] && kill "$OLD_PID" 2>/dev/null || true' EXIT
 mkdir -p "$T/bin" "$T/rt" "$T/state/deckshell"
+# PIDs of the fake old gamescope (99991111, 99992222) are above the kernel's limit: the script looks them up in the real /proc.
 FAKE_NOW_MS="$(date +%s%3N)"
 
 # --- fake commands -----------------------------------------------------------------------------
@@ -85,7 +86,7 @@ calls() { [ -f "$T/calls" ] && wc -l <"$T/calls" || echo 0; }
 
 reset() {  # healthy DeckShell at home, one gamescope, no switch yet
     : >"$T/calls"; echo 1 >"$T/ssh_sessions"
-    printf '%s\n' 1111 >"$T/gs_pids"; echo 5151 >"$T/ui_pid"; touch "$T/ui_active"
+    printf '%s\n' 99991111 >"$T/gs_pids"; echo 5151 >"$T/ui_pid"; touch "$T/ui_active"
     echo "5151 8388611 $FAKE_NOW_MS" >"$T/rt/deckshell-ready"
     echo 0 >"$T/pd"; echo 0 >"$T/pd_since"; echo 233594385 >"$T/focus"
     rm -f "$T/rt/deck-session-restart-incomplete" "$T/journal_unavailable" "$T/state/deckshell/session-restart.last" "$T/rt/deckshell-power-claimed" "$T/game_app" "$T/helpers" "$T/reapers" "$T/conf/deckshell/disable"
@@ -98,7 +99,7 @@ reset() {  # healthy DeckShell at home, one gamescope, no switch yet
 }
 reset_stock() {  # healthy stock Steam session, one gamescope, no switch yet
     : >"$T/calls"; echo 1 >"$T/ssh_sessions"
-    printf '%s\n' 1111 >"$T/gs_pids"; echo "" >"$T/ui_pid"; rm -f "$T/ui_active" "$T/rt/deckshell-ready"
+    printf '%s\n' 99991111 >"$T/gs_pids"; echo "" >"$T/ui_pid"; rm -f "$T/ui_active" "$T/rt/deckshell-ready"
     echo 0 >"$T/pd"; echo 0 >"$T/pd_since"; echo 769 >"$T/focus"
     rm -f "$T/rt/deck-session-restart-incomplete" "$T/journal_unavailable" "$T/state/deckshell/session-restart.last" "$T/rt/deckshell-power-claimed" "$T/game_app" "$T/helpers" "$T/reapers" "$T/conf/deckshell/disable"
     echo '{"event":"record_input.hid","ts_ms":1}' >"$T/state/deckshell/session.log"   # physical press long ago
@@ -148,7 +149,7 @@ refuse "Permission denied this boot" 'echo 3 >"$T/pd"'
 refuse "game on top" 'echo 2212 >"$T/focus"'
 refuse "game window under the QAM (focus still on DeckShell)" 'echo 2379780 >"$T/game_app"'
 refuse "physical press 60 s ago" 'echo "{\"event\":\"record_input.hid\",\"ts_ms\":$(( FAKE_NOW_MS - 60000 ))}" >"$T/state/deckshell/session.log"; INPUT_QUIET=600'
-refuse "two gamescope processes" 'printf "%s\n" 1111 2222 >"$T/gs_pids"'
+refuse "two gamescope processes" 'printf "%s\n" 99991111 99992222 >"$T/gs_pids"'
 refuse "old power hook (cancels gamescope's stop job)" 'echo "systemctl --user start steamos-powerbuttond.service" >"$T/power-recover.sh"'
 refuse "stale power marker" 'rm -f "$T/ui_active"; touch "$T/rt/deckshell-power-claimed"'
 refuse "recording active" 'echo "{\"event\":\"native_recording.observation\",\"data\":{\"active_session_observed\":true}}" >"$T/state/deckshell/session.log"'
@@ -183,7 +184,7 @@ kill -0 "$OLD_PID" 2>/dev/null || fail "wrapper killed the old gamescope"
 grep -q "Permission denied' since the switch" "$T/out" || fail "DRM failure was hidden"
 grep -q 'No automatic recovery or second switch' "$T/out" || fail "no failure guidance"
 # Even if journal and process probes later look healthy, the incomplete attempt blocks a retry.
-echo 0 >"$T/pd_since"; echo 1111 >"$T/gs_pids"
+echo 0 >"$T/pd_since"; echo 99991111 >"$T/gs_pids"
 run restart gamescope
 [ "$RC" = 3 ] || fail "incomplete attempt: exit $RC, want 3"
 [ "$(calls)" = 1 ] || fail "incomplete attempt permitted another switch"
@@ -263,7 +264,7 @@ run from-stock restart gamescope
 kill -0 "$OLD_PID" 2>/dev/null || fail "wrapper killed the old gamescope in stock"
 grep -q "Permission denied' since the switch" "$T/out" || fail "stock DRM failure was hidden"
 # Incomplete attempt blocks retry in stock
-echo 0 >"$T/pd_since"; echo 1111 >"$T/gs_pids"
+echo 0 >"$T/pd_since"; echo 99991111 >"$T/gs_pids"
 run from-stock restart gamescope
 [ "$RC" = 3 ] || fail "stock incomplete attempt: exit $RC, want 3"
 [ "$(calls)" = 1 ] || fail "stock incomplete attempt permitted another switch"
@@ -315,7 +316,7 @@ refuse_to_stock "Permission denied this boot in to-stock" 'echo 3 >"$T/pd"'
 refuse_to_stock "unreadable journal in to-stock" 'touch "$T/journal_unavailable"'
 refuse_to_stock "interrupted previous switch in to-stock" 'touch "$T/rt/deck-session-restart-incomplete"'
 refuse_to_stock "another ssh session in to-stock" 'echo 2 >"$T/ssh_sessions"'
-refuse_to_stock "two gamescope processes in to-stock" 'printf "%s\n" 1111 2222 >"$T/gs_pids"'
+refuse_to_stock "two gamescope processes in to-stock" 'printf "%s\n" 99991111 99992222 >"$T/gs_pids"'
 
 # 15. to-stock happy path: one explicit switch, mode written as stock, backup written, post-checks pass
 reset; setplan ok; OLD_PID=""
@@ -373,7 +374,7 @@ run to-stock restart gamescope
 kill -0 "$OLD_PID" 2>/dev/null || fail "wrapper killed the old gamescope in to-stock"
 grep -q "Permission denied' since the switch" "$T/out" || fail "to-stock DRM failure was hidden"
 # Incomplete attempt blocks retry in to-stock
-echo 0 >"$T/pd_since"; echo 1111 >"$T/gs_pids"
+echo 0 >"$T/pd_since"; echo 99991111 >"$T/gs_pids"
 run to-stock restart gamescope
 [ "$RC" = 3 ] || fail "to-stock incomplete attempt: exit $RC, want 3"
 [ "$(calls)" = 1 ] || fail "to-stock incomplete attempt permitted another switch"
@@ -387,7 +388,7 @@ reset; touch "$T/gs_cmdline_odd"
 run check
 [ "$RC" = 0 ] || fail "check in a bare ssh environment: exit $RC, want 0"
 grep -q 'deckshell-ui active' "$T/out" || fail "live UI reported not active without DBUS_SESSION_BUS_ADDRESS"
-grep -q 'one gamescope process: 1111' "$T/out" || fail "gamescope not found by comm"
+grep -q 'one gamescope process: 99991111' "$T/out" || fail "gamescope not found by comm"
 rm -f "$T/gs_cmdline_odd"
 echo "ok: check works in a bare ssh environment"
 

@@ -121,7 +121,10 @@ fn main() {
     // todo!()/unimplemented!() in contract crates are caught; keep the log to one line.
     std::panic::set_hook(Box::new(|info| {
         let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        eprintln!("[deckshell] caught panic at {loc}");
+        let p = info.payload();
+        let why = p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(String::as_str)).unwrap_or("");
+        let why: String = why.chars().take(300).map(|c| if c.is_control() { ' ' } else { c }).collect();
+        eprintln!("[deckshell] caught panic at {loc}: {why}");
     }));
 
     // Read-only power input readiness probe. It never takes ownership or emits actions.

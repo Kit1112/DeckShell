@@ -4,8 +4,9 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const source=fs.readFileSync(new URL('../src/js.rs',import.meta.url),'utf8');
 const template=source.match(/pub const PERF_READ: &str = r#"([\s\S]*?)"#;/)[1];
-const helper=source.match(/pub const WEBPACK_W: &str = "(.*?)";/)[1];
-const script=template.replace('@W@',helper);
+// The read needs no Steam module: the resolver would inject a webpack chunk or import the client bundle.
+assert.ok(!template.includes('@W@')&&!template.includes('__dsW'),'PERF_READ must not use the module resolver');
+const script=template;
 function fixture(extra={}) {
  let calls=[];
  const window={webpackChunksteamui:{push:()=>{calls.push('injection');assert.fail('read must not inject webpack chunks')}},...extra};

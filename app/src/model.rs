@@ -21,6 +21,8 @@ pub struct Extra {
     pub playtime_2w: u32,
     /// steam_deck_compat_category (steam_hw_compat_category_packed & 3, sp.js:436198): 0 unknown, 1 unsupported, 2 playable, 3 verified.
     pub compat: u8,
+    /// `steam_bridge::APP_FEATURES` bit mask.
+    pub features: u32,
 }
 
 /// display_status values (Steam EAppDisplayStatus) the UI cares about.
@@ -93,7 +95,7 @@ pub fn from_bridge(base: &Library, d: &LibData) -> (Library, HashMap<u32, Extra>
                 icon: resolved_icon(s.icon.as_ref(), by_id.get(&a.appid).and_then(|g| g.art.icon.as_ref())),
             },
             (None, Some(g)) => g.art.clone(),
-            (None, None) => steam_data::art::librarycache(&cache, &a.appid.to_string()),
+            (None, None) => d.local.get(&a.appid).cloned().unwrap_or_else(|| steam_data::art::librarycache(&cache, &a.appid.to_string())),
         };
         let name = a.display_name.clone();
         games.push(Game {
@@ -121,6 +123,7 @@ pub fn from_bridge(base: &Library, d: &LibData) -> (Library, HashMap<u32, Extra>
                 app_type: a.app_type,
                 playtime_2w: a.playtime_2weeks_minutes,
                 compat: (a.deck_compat_packed & 3) as u8,
+                features: a.features,
             },
         );
     }

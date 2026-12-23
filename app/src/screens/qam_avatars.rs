@@ -270,7 +270,7 @@ fn download_avatar_curl(url: &str, dest_path: &Path) -> Option<Vec<u8>> {
     }
 
     use std::io::Read;
-    let Ok(mut file) = fs::File::open(&tmp_path) else {
+    let Ok(file) = fs::File::open(&tmp_path) else {
         let _ = fs::remove_file(&tmp_path);
         return None;
     };
@@ -475,7 +475,7 @@ impl AvatarLoader {
             };
 
             let t0 = Instant::now();
-            let (buf_opt, from_disk) = fetch_and_decode_avatar(&url, &self.cache_dir, &*self.fetch_fn);
+            let (buf_opt, from_disk) = crate::loader::guarded(|| Some(fetch_and_decode_avatar(&url, &self.cache_dir, &*self.fetch_fn))).unwrap_or((None, false));
             let elapsed_ms = t0.elapsed().as_millis() as u64;
 
             if let Some(buf) = buf_opt {

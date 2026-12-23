@@ -5,6 +5,11 @@
 pub mod account_restart;
 pub mod account_switch;
 pub mod account_token;
+pub mod app_options;
+pub mod audio;
+pub mod mail_settings;
+pub mod settings_cards;
+pub mod telemetry;
 pub mod art;
 pub mod controller_config;
 pub mod controller_edit;
@@ -190,12 +195,20 @@ impl Bridge {
         }
         Ok(self.eval_json(&e)?.as_bool().unwrap_or(true))
     }
+    /// An action that must not happen twice (sleep, power-off, launch, install step). `act` repeats a call whose reply was
+    /// lost, and Steam may have carried the first one out. A connection left over from before a Steam restart is replaced
+    /// first, by a harmless read, so that the single attempt does not fail on it.
+    fn act_once(&self, tpl: &str, subs: &[(&str, String)]) -> Result<bool> {
+        let e = subs.iter().fold(tpl.to_string(), |e, (k, v)| e.replace(k, v));
+        if self.inner.conn.lock().unwrap().is_some() { self.eval_json("1")?; }
+        Ok(self.eval_json_once(&e)?.as_bool().unwrap_or(true))
+    }
     fn act_app(&self, tpl: &str, appid: u32) -> Result<bool> {
         self.act(tpl, &[("{APPID}", appid.to_string())])
     }
     /// Play (native Play button). Returns false if Steam considers the app already launching.
     pub fn launch(&self, appid: u32) -> Result<bool> {
-        self.act_app(js::ACTION_LAUNCH, appid)
+        self.act_once(js::ACTION_LAUNCH, &[("{APPID}", appid.to_string())])
     }
     pub fn stop(&self, appid: u32) -> Result<bool> {
         self.act_app(js::ACTION_STOP, appid)
@@ -209,10 +222,10 @@ impl Bridge {
         Ok(self.eval_json_once(&js::ACTION_INSTALL_STOCK.replace("{APPID}", &appid.to_string()))? == Value::Bool(true))
     }
     pub fn install(&self, appid: u32) -> Result<bool> {
-        self.act_app(js::ACTION_INSTALL, appid)
+        self.act_once(js::ACTION_INSTALL, &[("{APPID}", appid.to_string())])
     }
     pub fn install_continue(&self) -> Result<bool> {
-        self.act(js::ACTION_INSTALL_CONTINUE, &[])
+        self.act_once(js::ACTION_INSTALL_CONTINUE, &[])
     }
     pub fn install_cancel(&self) -> Result<bool> {
         self.act(js::ACTION_INSTALL_CANCEL, &[])
@@ -258,13 +271,26 @@ impl Bridge {
         self.act(js::ACTION_NOTIFICATIONS_VIEWED, &[])
     }
     pub fn shutdown(&self) -> Result<bool> {
-        self.act(js::ACTION_SHUTDOWN, &[])
+        self.act_once(js::ACTION_SHUTDOWN, &[])
     }
     pub fn restart(&self) -> Result<bool> {
-        self.act(js::ACTION_RESTART, &[])
+        self.act_once(js::ACTION_RESTART, &[])
     }
     pub fn suspend(&self) -> Result<bool> {
-        self.act(js::ACTION_SUSPEND, &[])
+        self.act_once(js::ACTION_SUSPEND, &[])
+    }
+
+    /// Steam's system report, saved by Steam to the Desktop (nothing is uploaded). `false`: Steam could not make or save it.
+    /// Collecting the logs takes long, so it runs on a connection of its own.
+    pub fn save_system_report(&self) -> Result<bool> {
+        Ok(self.eval_own(include_str!("../js/system_report.js"), Duration::from_secs(180))?.as_str() == Some("saved"))
+    }
+    /// Uploads the local screenshot stored as `file`: "uploaded", "already", "missing" or "failed". Not replayed.
+    /// `visibility`: 2 private, 4 friends only, 8 public.
+    pub fn upload_screenshot(&self, file: &str, app: u32, visibility: u8) -> Result<String> {
+        let request = serde_json::json!({"file": file, "app": app, "visibility": visibility}).to_string();
+        let script = include_str!("../js/upload_screenshot.js").replace("__REQUEST__", &request);
+        Ok(self.eval_own(&script, Duration::from_secs(180))?.as_str().unwrap_or("failed").to_owned())
     }
 
     // ---- QAM: Performance / Quick settings / chat / notifications ------------------------------------
@@ -338,6 +364,10 @@ impl Bridge {
     }
     pub fn open_account(&self) -> Result<bool> {
         self.tpl(js::OPEN_ACCOUNT, &[])
+    }
+    pub fn open_store_page(&self, path: &str) -> Result<bool> {
+        let path = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".into());
+        self.tpl(js::OPEN_STORE_PAGE, &[("{PAGE}", path)])
     }
     pub fn open_store_search(&self, term: &str) -> Result<bool> {
         let t = serde_json::to_string(term).unwrap_or_else(|_| "\"\"".into());
@@ -605,6 +635,31 @@ mod tests {
     }
 
     #[test]
+    fn sleep_power_and_launch_are_never_sent_twice() {
+        let actions: [fn(&Bridge) -> Result<bool>; 5] = [|b| b.suspend(), |b| b.shutdown(), |b| b.restart(), |b| b.launch(42), |b| b.install(42)];
+        for action in actions {
+            let (bridge, server) = mock_cdp(true);
+            assert!(action(&bridge).is_err(), "a lost reply is an unknown outcome");
+            assert_eq!(bridge.eval_json_once("next").unwrap(), json!(42));
+            let seen = server.join().unwrap();
+            assert_eq!((seen.len(), seen[1].as_str()), (2, "next"));
+        }
+    }
+
+    #[test]
+    fn a_single_attempt_does_not_fail_on_a_connection_from_before_a_steam_restart() {
+        // read answered, then the socket closes (Steam restarted); the harmless read reconnects
+        let (bridge, server) = mock_cdp_script(vec![Some(json!(1)), Some(json!(1)), Some(json!(true))]);
+        bridge.eval_json("read").unwrap();
+        // the mock closes after every answer, so the action itself still fails here, but it was sent at most once
+        let _ = bridge.suspend();
+        let _ = bridge.eval_json("end");
+        let seen = server.join().unwrap();
+        assert_eq!(seen[..2], ["read", "1"]);
+        assert!(seen.iter().filter(|e| e.contains("Suspend")).count() <= 1);
+    }
+
+    #[test]
     fn uninstall_lost_reply_never_replays() {
         let (bridge, server) = mock_cdp(true);
         assert!(bridge.uninstall(42).is_err());
@@ -700,6 +755,10 @@ mod tests {
     #[test]
     fn download_writes_follow_the_stock_argument_order() {
         assert_eq!(js::enable_all_downloads(false), r#"(SteamClient.Downloads.EnableAllDownloads(false,"0"),true)"#);
+        assert_eq!(js::for_download_device(&js::set_queue_index(7, 2), "77"), r#"(SteamClient.Downloads.SetQueueIndex(7,2,"77"),true)"#);
+        let other = js::downloads_of("77");
+        assert_eq!(other.matches(r#".get("77")"#).count(), 3);
+        for local in ["LocalDownloadOverview", ".DownloadHistory", "AllTransfers", "\"local\""] { assert!(!other.contains(local), "{local}"); }
         assert_eq!(js::resume_app_update(7), r#"(SteamClient.Downloads.ResumeAppUpdate(7,"0"),true)"#);
         assert_eq!(js::pause_app_update(7), r#"(SteamClient.Downloads.PauseAppUpdate(7,"0"),true)"#);
         // appid, index, client: not (appid, client, index).

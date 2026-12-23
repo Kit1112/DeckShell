@@ -30,7 +30,7 @@ pub fn fetch() -> Result<Vec<Drive>, ()> {
     let mut drives = parse(&b.eval_json(SNAPSHOT).map_err(|_| ())?)?;
     // lsblk is read-only and available on SteamOS. Limit extra entries to MMC/USB
     // disks: internal system partitions must not become phantom storage cards.
-    if let Ok(output) = std::process::Command::new("lsblk").args(["--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,TRAN,LABEL,MOUNTPOINTS"]).output() {
+    if let Ok(output) = deck_system::bounded(10, "lsblk").args(["--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,TRAN,LABEL,MOUNTPOINTS"]).output() {
         if output.status.success() {
             if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) { merge_devices(&mut drives, &value); }
         }

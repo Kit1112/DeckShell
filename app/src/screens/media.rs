@@ -299,6 +299,8 @@ pub enum MediaOp {
     Open,
     Share,
     Upload,
+    /// Steam's visibility value, see `UPLOAD_VISIBILITY`
+    UploadAs(u8),
     Delete,
     NativeStart,
     NativeStop,
@@ -310,6 +312,13 @@ pub enum MediaOp {
     BatchSend,
     BatchDelete,
 }
+
+/// Who may see an uploaded screenshot (EUCMFilePrivacyState value, Steam key, fallback).
+const UPLOAD_VISIBILITY: [(u8, &str, &str); 3] = [
+    (8, "#ScreenshotUploader_Visibility_Public", "media.visibility_public"),
+    (4, "#ScreenshotUploader_Visibility_FriendsOnly", "media.visibility_friends"),
+    (2, "#ScreenshotUploader_Visibility_Private", "media.visibility_private"),
+];
 
 /// Media-type filter entries (value, Steam key, fallback). Steam's gamepad branch of the type filter (sp.js FilterModal: the
 /// list is [All, Screenshot] when the gamepad UI is active, [All, Clip, Screenshot, Recording] on desktop), so DeckShell,
@@ -976,22 +985,10 @@ impl App {
                 self.push_media();
             }
             MediaOp::Open => self.media_open_viewer(),
-            MediaOp::Share | MediaOp::Upload => {
-                let Some(it) = self.media_current() else { return };
-                if it.native.is_some() { return; }
-                let Some(full) = &it.full else { return };
-                let fname = full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                // SteamClient.Screenshots (docs/api/steamclient.md): resolve Steam's handle for this file, then upload; share = upload + activity-feed dialog
-                let js = format!(
-                    "(async()=>{{const n={};const all=await SteamClient.Screenshots.GetAllLocalScreenshots({});const e=(all||[]).find(x=>JSON.stringify(x).includes(n));if(!e)return 'not found';return await SteamClient.Screenshots.UploadLocalScreenshot({},e.hHandle||e.hScreenshot||e.handle)}})()",
-                    crate::setters::js_str(&fname),
-                    it.app,
-                    it.app
-                );
-                crate::setters::write(if op == MediaOp::Share { "share-screenshot" } else { "upload-screenshot" }, js);
-                ST.with(|s| s.borrow_mut().note = t_or("#MediaPage_Upload_Notification_Success", i18n::tr_ref("media.sent_to_steam")));
-                self.push_media();
-            }
+            // Steam asks who may see the picture before it uploads one
+            MediaOp::Share => self.media_visibility_menu(8),
+            MediaOp::Upload => self.media_visibility_menu(2),
+            MediaOp::UploadAs(visibility) => self.media_upload(visibility),
             MediaOp::Delete => self.media_delete_press(),
             MediaOp::PhoneSend => self.media_phone_send(),
             MediaOp::SelectMany => self.media_select_many(),
@@ -1341,6 +1338,48 @@ impl App {
         });
         self.push_media();
         self.update_hint();
+    }
+
+    /// The screenshot shown now, when it can be uploaded: (file name, app).
+    fn media_uploadable(&self) -> Option<(String, u32)> {
+        let it = self.media_current().filter(|it| it.native.is_none())?;
+        Some((it.full.as_ref()?.file_name()?.to_string_lossy().into_owned(), it.app))
+    }
+
+    fn media_visibility_menu(&mut self, preset: u8) {
+        if self.media_uploadable().is_none() { return; }
+        use super::library::{MenuAct, MenuKind, MItem};
+        let it = |label: String, act: MenuAct| MItem { label, kind: 0, sep: false, arrow: false, act };
+        let mut items: Vec<_> = UPLOAD_VISIBILITY.iter()
+            .map(|&(v, steam, own)| it(t_or(steam, i18n::tr_ref(own)), MenuAct::Media(MediaOp::UploadAs(v)))).collect();
+        items.push(it(t_or("#Button_Cancel", i18n::tr_ref("media.cancel")), MenuAct::Cancel));
+        let cur = UPLOAD_VISIBILITY.iter().position(|v| v.0 == preset).unwrap_or(0);
+        self.open_custom_menu(MenuKind::Media, i18n::tr("media.who_can_see"), items, cur);
+    }
+
+    fn media_upload(&mut self, visibility: u8) {
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some((file, app)) = self.media_uploadable() else { return };
+        if crate::actions::dryrun() {
+            eprintln!("[deckshell] DRYRUN upload screenshot, visibility {visibility}");
+            return;
+        }
+        if BUSY.swap(true, SeqCst) { return self.toast(i18n::tr_ref("media.uploading")); }
+        self.toast(i18n::tr_ref("media.uploading"));
+        std::thread::spawn(move || {
+            let result = crate::actions::bridge().map(|b| b.upload_screenshot(&file, app, visibility));
+            BUSY.store(false, SeqCst);
+            let text = match result {
+                Some(Ok(r)) if r == "uploaded" => t_or("#MediaPage_Upload_Notification_Success", i18n::tr_ref("media.uploaded")),
+                Some(Ok(r)) if r == "already" => i18n::tr("media.already_uploaded"),
+                other => {
+                    eprintln!("[deckshell] screenshot upload: {other:?}");
+                    t_or("#MediaPage_Upload_Notification_Failure", i18n::tr_ref("media.upload_failed"))
+                }
+            };
+            super::defer(move |a| a.toast(&text));
+        });
     }
 
     /// X: game picker, START: media-type filter; Y retains the shell item options.

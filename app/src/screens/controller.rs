@@ -7,7 +7,7 @@ use steam_assets::i18n::{tr_args, tr_ref};
 use std::cell::RefCell;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -3295,10 +3295,6 @@ fn rebuild_rows(s: &mut St) {
 }
 
 /// Read the editing copy of the current layout (the same `StartEditing…` the stock page performs on entering).
-fn request_quick(_a: &mut App) {
-    request_quick_after_stop(None);
-}
-
 fn request_quick_after_stop(old_index: Option<u32>) {
     let (id, tab) = {
         let mut s = st();

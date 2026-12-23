@@ -175,7 +175,7 @@ fn settings_rows_follow_steam_values() {
         (expected_text("Разрешить загрузки во время игры", "Allow downloads during gameplay"), "", 0, true),
         (expected_text("Ограничить загрузки во время трансляции", "Throttle downloads while streaming"), "", 1, true),
         (expected_text("Передача файлов по локальной сети", "Transfer of files over a local network"), expected_text("Только мои устройства", "Only My Devices"), -1, true),
-        (expected_text("Регион загрузки", "Download region"), "Poland - Katowice", -1, false),
+        (expected_text("Регион загрузки", "Download region"), "Poland - Warsaw", -1, false),
     ]);
     assert_eq!(rows[1].target, Target::Toggle(Setting::RateBits, true));
     assert_eq!(rows[4].target, Target::Choose(Setting::RestrictStart));

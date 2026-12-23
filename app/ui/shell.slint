@@ -8,6 +8,8 @@ export global Shell {
     in property <string> library-status;
     // idle animations (hero ken-burns, focus outline pulse); DECKSHELL_NOKENBURNS=1 disables
     in property <bool> kenburns: true;
+    // Steam's "Reduce motion": nothing moves or grows, fades stay
+    in property <bool> reduce-motion;
     // frame-capped idle animation waves, written by app.rs UI clock (Slint iteration-count:-1 animations force vsync-rate redraws):
     // focus outline alpha factor 1 -> 0.4 (ease-in-out, 600ms half period) and hero ken-burns scale 1.0 -> 1.1 (25s, linear)
     in property <float> pulse: 1;

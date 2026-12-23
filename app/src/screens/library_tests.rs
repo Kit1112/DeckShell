@@ -1,4 +1,4 @@
-use super::{collate_key, default_tabs, TabKind};
+use super::{advanced_ok, advanced_options, advanced_toggle, collate_key, default_tabs, menu_window, TabKind, MENU_ROWS};
 #[test]
 fn native_default_tabs_keep_source_order() {
     assert_eq!(default_tabs(false), vec![TabKind::All, TabKind::Installed, TabKind::NonSteam]);
@@ -157,4 +157,30 @@ fn ru_collation_puts_cyrillic_before_latin_after_digits() {
     let mut v = vec!["a way out", "клеть", "7 days to die", "ведьмак 3", "battlefield\u{2122} 1"];
     v.sort_by_key(|s| collate_key(s));
     assert_eq!(v, vec!["7 days to die", "ведьмак 3", "клеть", "a way out", "battlefield\u{2122} 1"]);
+}
+
+#[test]
+fn advanced_filter_needs_every_option_and_played_excludes_unplayed() {
+    let bit = |name: &str| 1u32 << advanced_options().position(|n| n == name).unwrap();
+    let feature = |name: &str| 1u32 << steam_bridge::APP_FEATURES.iter().position(|n| *n == name).unwrap();
+    let coop = feature("CoOp") | feature("MultiPlayer");
+    assert!(advanced_ok(0, false, false, 0));
+    assert!(advanced_ok(bit("CoOp") | bit("Installed"), true, false, coop));
+    assert!(!advanced_ok(bit("CoOp") | bit("Installed"), false, false, coop));
+    assert!(!advanced_ok(bit("CoOp") | bit("SinglePlayer"), true, true, coop));
+    assert!(advanced_ok(bit("Unplayed"), false, false, 0) && !advanced_ok(bit("Unplayed"), false, true, 0));
+    let played = advanced_toggle(0, 1);
+    assert_eq!(advanced_toggle(played, 2), bit("Unplayed"));
+    assert_eq!(advanced_toggle(played, 1), 0);
+    assert!(advanced_options().count() <= 32);
+}
+
+#[test]
+fn a_long_menu_keeps_the_focused_row_on_screen() {
+    for len in [1, 8, 9, 23] {
+        for focus in 0..len {
+            let w = menu_window(focus, len);
+            assert!(w.contains(&focus) && w.len() == len.min(MENU_ROWS) && w.end <= len, "{focus} of {len}: {w:?}");
+        }
+    }
 }

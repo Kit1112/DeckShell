@@ -7,8 +7,16 @@ use steam_assets::i18n;
 mod storage;
 #[path = "recording_settings.rs"]
 mod recording_settings;
+#[path = "settings_device.rs"]
+mod settings_device;
 #[path = "power_page.rs"]
 pub(crate) mod power_page;
+#[path = "audio_page.rs"]
+mod audio_page;
+#[path = "settings_selectors.rs"]
+mod settings_selectors;
+#[path = "cards_page.rs"]
+mod cards_page;
 #[path = "text_wrap.rs"]
 pub(super) mod text_wrap;
 #[path = "controller_devices.rs"]
@@ -29,8 +37,15 @@ use crate::{AppWindow, GPageRow, ListEntry, SettingsState};
 const ROUTES_JSON: &str = include_str!("../../../docs/engine/routes.json");
 const PAGES_JSON: &str = include_str!("../../ui/generated/settings/pages.json");
 
-fn system_report_unavailable() -> &'static str {
-    i18n::tr_ref("settings.system_reporting_not_available_on_deckshell")
+static REPORT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the owner reads after a report request: `Some(saved)`, or `None` while Steam is still collecting it.
+fn system_report_text(saved: Option<bool>) -> String {
+    match saved {
+        None => t_or("#Settings_SystemReport_PleaseWait", i18n::tr_ref("settings.system_report_wait")),
+        Some(true) => t_or("#Settings_SystemReport_SaveOK_Desc", i18n::tr_ref("settings.system_report_saved")),
+        Some(false) => t_or("#Settings_SystemReport_SaveFail_Desc", i18n::tr_ref("settings.system_report_failed")),
+    }
 }
 
 /// Steam css px -> device px (window 1280 wide for the 1068 css px BP window).
@@ -59,9 +74,17 @@ pub struct PRow {
     pub f: bool,
     /// id captured from Steam (`text-field` rows)
     pub id: String,
+    /// What the row is: its Steam token, else the token or the catalog key of its label. Never shown.
+    pub key: String,
 }
 
 /// Тестовые поля страницы «Клавиатура»: фокусируются, A / касание открывают клавиатуру.
+/// A button Steam answers with A. The capture notes the focus of these on the row around them, which is not a button here:
+/// without this the gamepad could not reach them at all.
+fn is_pad_button(r: &Value) -> bool {
+    r["k"].as_i64() == Some(4) && r["pad"].as_str().is_some_and(|p| p.split(',').any(|m| m == "A"))
+}
+
 fn is_test_field(r: &Value) -> bool {
     r["k"].as_i64() == Some(5) && r["pad"].as_str() == Some("keyboard") && !r["id"].as_str().unwrap_or("").is_empty()
 }
@@ -89,7 +112,7 @@ pub fn parse_rows(v: &Value) -> Vec<PRow> {
     v.as_array()
         .map(|a| {
             a.iter()
-                .map(|r| PRow { k: r["k"].as_i64().unwrap_or(0) as i32, role: s(r, "role"), tok: s(r, "tok"), lab: s(r, "lab"), desc: s(r, "desc"), full: s(r, "full"), x: f(r, "x"), y: f(r, "y"), w: f(r, "w"), h: f(r, "h"), pad: s(r, "pad"), f: r["f"].as_i64().unwrap_or(0) == 1 || is_test_field(r), id: s(r, "id") })
+                .map(|r| PRow { k: r["k"].as_i64().unwrap_or(0) as i32, role: s(r, "role"), tok: s(r, "tok"), lab: s(r, "lab"), desc: s(r, "desc"), full: s(r, "full"), x: f(r, "x"), y: f(r, "y"), w: f(r, "w"), h: f(r, "h"), pad: s(r, "pad"), f: r["f"].as_i64().unwrap_or(0) == 1 || is_test_field(r) || is_pad_button(r), id: s(r, "id"), key: ["tok", "lab_token", "lab_key"].iter().filter_map(|k| r[*k].as_str()).find(|v| !v.is_empty()).unwrap_or_default().to_owned() })
                 .collect()
         })
         .unwrap_or_default()
@@ -147,6 +170,18 @@ pub fn drop_unlocalized(rows: Vec<PRow>, has_loc: impl Fn(&str) -> bool) -> Vec<
             !(matches!(r.k, 2 | 3) && gone.iter().any(|g| cx >= g.0 && cx <= g.0 + g.2 && cy >= g.1 && cy <= g.1 + g.3))
         })
         .collect()
+}
+
+/// Space rows.slint leaves to the right of a name, less the gap before a control (a switch is drawn 16 px wider than captured).
+const LABEL_MARGIN: f32 = 92.;
+
+/// Left edge of the first control that lies on row `i`.
+fn first_control(rows: &[PRow], i: usize) -> Option<f32> {
+    let r = &rows[i];
+    if !matches!(r.k, 1 | 4) { return None; }
+    rows.iter().enumerate().filter(|(n, c)| *n != i && matches!(c.k, 2..=5) && c.w < r.w && c.x > r.x)
+        .filter(|(_, c)| c.x < r.x + r.w && (r.y..=r.y + r.h).contains(&(c.y + c.h / 2.)))
+        .map(|(_, c)| c.x).reduce(f32::min)
 }
 
 /// Label/description of a label row: loc token (RU at runtime) + the rest of the captured text.
@@ -266,6 +301,8 @@ pub struct State {
     storage_selected: Option<i64>,
     storage_sort: usize,
     pub(crate) storage_sort_menu: bool,
+    /// Row of the open language / update channel / region drop-down.
+    pub(crate) selector: Option<usize>,
     pub(crate) recording_menu: Option<(String, Vec<(String, Value)>)>,
     /// device-px y of the centre of the drop-down that opened the power menu (the stock popup is anchored beside it)
     pub(crate) power_menu_y: f32,
@@ -371,6 +408,13 @@ pub fn wire(ui: &AppWindow) {
             a.settings_activate(i);
         });
     });
+    ui.global::<SettingsState>().on_content_slid(|i, at| super::defer(move |a| {
+        let Some(r) = a.se.rows.get(i as usize).cloned() else { return };
+        a.se.zone = 1;
+        a.se.cf = Some(i as usize);
+        if cards_page::is(&a.se.page_id()) { a.card_slider_set(&r.tok, at); }
+        if a.se.page_id() == power_page::PAGE { a.power_slider_to(&r, at); }
+    }));
     // screens that have no wire_all entry (screens/mod.rs is not ours) hook their callbacks here
     super::media::wire(ui);
     super::search::wire(ui);
@@ -383,7 +427,7 @@ pub fn init_strings(ui: &AppWindow) {
     st.set_empty_text("".into());
 }
 
-/// Token -> path into the settingsStore snapshot {c: m_ClientSettings, f: m_FriendSettings, s: settings, w: wifi}.
+/// Token -> path into the settingsStore snapshot {c: m_ClientSettings, f: m_FriendSettings, m: communityPreferences, s: settings, w: wifi}.
 /// A row with two toggles (toast, sound) uses `path` for the first and `path2` for the second; a leading `!` inverts.
 fn binding(tok: &str, nth: usize) -> Option<&'static str> {
     let t = tok.trim_start_matches('#');
@@ -391,11 +435,24 @@ fn binding(tok: &str, nth: usize) -> Option<&'static str> {
         ("DeckShell_RecordingMic", _) => "c.gamerecording_background_a_m",
         ("DeckShell_RecordingMicMono", _) => "c.gamerecording_force_mic_mono",
         ("DeckShell_RecordingMicAGC", _) => "c.gamerecording_automatic_gain_control",
+        ("DownloadSettings_PeerContent", _) => "p.download_peer_content",
+        ("Developer_SLS_Enabled", _) => "t.enabled",
+        ("Developer_SLS_Minidump_Enabled", _) => "t.1",
+        ("Developer_SLS_Kdump_Enabled", _) => "t.2",
+        ("Developer_SLS_Journal_Enabled", _) => "t.3",
+        ("Developer_SLS_GPU_Enabled", _) => "t.4",
+        ("Developer_SLS_SystemInfo_Enabled", _) => "t.5",
+        ("Developer_SLS_Devcoredump_Enabled", _) => "t.6",
+        ("NotificationsSettings_PlaySoundOnToast", _) => "c.play_sound_on_toast",
         ("NotificationsSettings_Notification_UnlockAchievement", 0) => "c.achievement_notification_toast",
         ("NotificationsSettings_Notification_UnlockAchievement", 1) => "c.achievement_notification_sound",
         ("NotificationsSettings_Notification_ControllerConnect", 0) => "c.controllerconnect_notification_toast",
         ("NotificationsSettings_Notification_ControllerConnect", 1) => "c.controllerconnect_notification_sound",
         ("NotificationsSettings_Notification_ControllerLowBattery", 0) => "c.controller_low_battery_notification_toast",
+        ("NotificationsSettings_Notification_ControllerLowBattery", 1) => "c.controller_low_battery_notification_sound",
+        ("settings.capture.notifications.14.label", 0) => "c.logged_in_as_user_notification_toast",
+        ("settings.capture.notifications.14.label", 1) => "c.logged_in_as_user_notification_sound",
+        ("settings.capture.notifications.115.label", _) => "e.all",
         ("NotificationsSettings_Notification_FriendJoins", 0) => "f.bNotifications_ShowIngame",
         ("NotificationsSettings_Notification_FriendJoins", 1) => "f.bSounds_PlayIngame",
         ("NotificationsSettings_Notification_FriendOnline", 0) => "f.bNotifications_ShowOnline",
@@ -404,6 +461,7 @@ fn binding(tok: &str, nth: usize) -> Option<&'static str> {
         ("NotificationsSettings_Notification_ChatMessage", 1) => "f.bSounds_PlayMessage",
         ("NotificationsSettings_Notification_ChatRoomNotification", 0) => "f.bNotifications_ShowChatRoomNotification",
         ("NotificationsSettings_Notification_ChatRoomNotification", 1) => "f.bSounds_PlayChatRoomNotification",
+        ("FriendSettings_ParenthesizeNicknames", _) => "m.bParenthesizeNicknames",
         ("FriendSettings_CategorizeInGameFriendsByGame", _) => "f.bCategorizeInGameFriendsByGame",
         ("FriendSettings_HideOfflineFriendsInCategories", _) => "f.bHideOfflineFriendsInTagGroups",
         ("FriendSettings_SortFriendsByStatus", _) => "!f.bForceAlphabeticFriendSorting",
@@ -425,16 +483,92 @@ fn binding(tok: &str, nth: usize) -> Option<&'static str> {
         ("Settings_CEC_WakeTV", _) => "c.steamos_cec_wake_tv",
         ("Settings_CEC_SuspendTV", _) => "c.steamos_cec_suspend_tv",
         ("Settings_System_EnableDeveloperMode", _) => "c.developer_mode_enabled",
-        ("Settings_Display_DisplayScaling_Automatically_Scale_UI_Verbose", _) => "s.bDisplayIsUsingAutoScale",
         ("Settings_Internet_Wifi_Enabled", _) => "w",
         ("Audio_Setting_Enable_UI_Sounds", _) => "c.enable_ui_sounds",
-        ("HomeSettings_ShowStoreContent", _) => "c.home_show_store_content",
-        ("DownloadSettings_DisplayInBitsPerSecond", _) => "c.display_rates_in_bits",
+        ("HomeSettings_ShowStoreContent", _) => "c.show_store_content_on_home",
+        // shown as on while there is a limit; a press opens the list of limits (settings_selectors.rs)
+        ("DownloadSettings_BandwidthLimit", _) => "p.download_throttle_rate",
+        ("DownloadSettings_DisplayInBitsPerSecond", _) => "c.download_rate_bits_per_s",
         ("FriendSettings_DockChats", _) => "f.bDockChats",
-        ("Settings_System_DesktopModeDefault", _) => "c.desktop_mode_default",
-        ("Developer_SLS_Minidump_Enabled", _) => "c.sls_minidump_enabled",
+        ("Settings_Customization_HomeScreen_BigArt", _) => "c.library_home_big_art",
+        ("settings.capture.home.5.label", _) => "c.library_whats_new_show_only_product_updates",
+        ("DownloadSettings_ScheduleAutoUpdates", _) => "c.restrict_auto_updates",
+        ("DownloadSettings_AllowDownloadDuringGameplay", _) => "c.download_while_app_running",
+        ("DownloadSettings_ThrottleDuringStreaming", _) => "c.download_throttle_while_streaming",
+        ("CloudSettings_CloudEnabled", _) => "c.cloud_enabled",
+        ("CloudSettings_ShowScreenshotManager", _) => "c.show_screenshot_manager",
+        ("settings.capture.ingame.6.label", _) => "c.overlay_restore_browser_tabs",
+        ("settings.capture.ingame.10.label", _) => "c.overlay_scale_interface",
+        ("settings.capture.friends.7.label", _) => "f.bHideCategorizedFriends",
+        ("settings.capture.friends.11.label", _) => "f.bSignIntoFriends",
+        ("settings.capture.friends.13.label", _) => "f.bAnimatedAvatars",
+        ("settings.capture.friends.25.label", _) => "f.bRememberOpenChats",
+        ("Settings_TimeAndDate_24HourClock", _) => "f.b24HourClock",
         _ => return None,
     })
+}
+
+/// The e-mail column: a subscription (ENotificationEmail) of the account, or mail Steam always sends ("fixed").
+fn mail_binding(key: &str) -> Option<&'static str> {
+    Some(match key.trim_start_matches('#') {
+        "SteamNotificationTypeDesc_8" => "e.1",
+        "SteamNotificationTypeDesc_6" => "e.2",
+        "SteamNotificationTypeDesc_2" | "SteamNotificationTypeDesc_11" | "SteamNotificationTypeDesc_16" | "SteamNotificationTypeDesc_17" => "e.fixed",
+        "settings.capture.notifications.83.label" => "e.3",
+        "settings.capture.notifications.72.label" => "e.5",
+        "settings.capture.notifications.105.label" => "e.6",
+        "Email_OptOut_Send_InLibraryEvents" => "e.7",
+        "Email_OptOut_Send_LoyaltyAwardsReceived" => "e.8",
+        "Email_OptOut_Send_YearInReview" => "e.10",
+        "Email_OptOut_Send_WishlistItemDemoRelease" => "e.11",
+        "settings.capture.notifications.107.label" => "e.12",
+        "settings.capture.notifications.111.label" => "e.13",
+        "settings.capture.notifications.113.label" => "e.14",
+        _ => return None,
+    })
+}
+
+/// Targets of a Steam notification type: the mail, toast, mobile and feed columns of the stock table by their x.
+fn notification_binding(key: &str, x: f32) -> Option<&'static str> {
+    static PATHS: std::sync::LazyLock<std::collections::HashMap<(u32, u32), String>> = std::sync::LazyLock::new(|| {
+        (1..=64).flat_map(|t| [1, 2, 8].map(|bit| ((t, bit), format!("n.{t}.{bit}")))).collect()
+    });
+    if x as i32 == 810 { return mail_binding(key); }
+    let kind = match key {
+        "settings.capture.notifications.97.label" => 15,
+        "settings.capture.notifications.101.label" => 18,
+        _ => key.strip_prefix("#SteamNotificationTypeDesc_")?.parse().ok()?,
+    };
+    let bit = match x as i32 { 870 => 8, 930 => 2, 990 => 1, _ => return None };
+    PATHS.get(&(kind, bit)).map(String::as_str)
+}
+
+/// `(type, bit)` of a `notification_binding` path without its group.
+fn notification_target(key: &str) -> Option<(u32, u32)> {
+    let (kind, bit) = key.split_once('.')?;
+    Some((kind.parse().ok()?, bit.parse().ok()?))
+}
+
+/// Steam keeps the feed on while a toast or a mobile message is on, so its toggle does nothing then.
+fn notification_feed_locked(snapshot: &Value, kind: u32, bit: u32) -> bool {
+    bit == 1 && [2, 8].iter().any(|b| snapshot["n"][format!("{kind}.{b}")].as_bool() == Some(true))
+}
+
+/// Every toggle row with the setting it stands for. A toggle belongs to the label row right above it: a label nothing
+/// is known about leaves its toggles unbound, they must never fall back to the setting of an earlier label.
+fn toggle_bindings(rows: &[PRow]) -> Vec<(usize, Option<(&'static str, usize)>)> {
+    let (mut nth, mut key) = (0usize, "");
+    let mut out = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        if r.k == 1 {
+            key = if r.key.is_empty() { &r.tok } else { &r.key };
+            nth = 0;
+        } else if matches!(r.k, 2 | 3) {
+            out.push((i, binding(key, nth).or_else(|| notification_binding(key, r.x)).map(|p| (p, nth))));
+            nth += 1;
+        }
+    }
+    out
 }
 
 fn lookup(snap: &Value, path: &str) -> Option<bool> {
@@ -443,6 +577,8 @@ fn lookup(snap: &Value, path: &str) -> Option<bool> {
         &snap["w"]
     } else {
         let (g, k) = p.split_once('.')?;
+        // "p": a client setting with several modes, 0 = off
+        if g == "p" { return snap["c"][k].as_i64().map(|v| (v != 0) != inv); }
         &snap[g][k]
     };
     v.as_bool().map(|b| b != inv)
@@ -495,6 +631,28 @@ fn recording_mode(tok: &str) -> Option<i64> {
         "#DeckShell_RecordingMode0" => Some(0),
         "#DeckShell_RecordingMode1" => Some(1),
         "#DeckShell_RecordingMode2" => Some(2),
+        _ => None,
+    }
+}
+
+fn open_in_steam(url: &'static str) {
+    std::thread::spawn(move || {
+        if let Err(e) = steam_control::open_url(url) { eprintln!("[deckshell] {url}: {e}"); }
+    });
+}
+
+/// The three-way buttons "flash the window" and "chat font size": (friend setting, value of button `i`). Their captured tokens
+/// are shared with other rows, so the neighbours decide.
+fn friend_choice(rows: &[PRow], i: usize) -> Option<(&'static str, i64)> {
+    let tok = |i: Option<usize>| i.and_then(|i| rows.get(i)).map_or("", |r| r.tok.trim_start_matches('#'));
+    let (before, after) = (tok(i.checked_sub(1)), tok(Some(i + 1)));
+    match tok(Some(i)) {
+        "FriendSettings_Flash_Always" if after == "FriendSettings_Flash_Minimized" => Some(("nChatFlashMode", 0)),
+        "FriendSettings_Flash_Minimized" => Some(("nChatFlashMode", 1)),
+        "GridSection_Never" if before == "FriendSettings_Flash_Minimized" => Some(("nChatFlashMode", 2)),
+        "FriendSetting_ChatFontSmall" => Some(("nChatFontSize", 1)),
+        "LED_Effect_Normal" if before == "FriendSetting_ChatFontSmall" => Some(("nChatFontSize", 2)),
+        "FriendSetting_ChatFontLarge" => Some(("nChatFontSize", 3)),
         _ => None,
     }
 }
@@ -734,10 +892,15 @@ impl App {
         self.se.recording_write = None;
         let rows: Vec<PRow> = serde_json::from_str::<Value>(PAGES_JSON).map(|v| parse_captured_rows(&v[page_id.as_str()])).unwrap_or_default();
         let mut rows = drop_unlocalized(rows, steam_assets::has_loc);
+        if page_id == "system" { settings_device::fill(&mut rows, &self.lib.steam_root); }
         if page_id == power_page::PAGE {
             // task 466: the stock page is rebuilt natively; controls stay unavailable until the live snapshot arrives
             self.se.snapshot = Value::Null;
             rows = power_page::rows_for(&self.se.snapshot);
+        }
+        if cards_page::is(&page_id) {
+            self.se.snapshot = Value::Null;
+            rows = cards_page::rows_for(&page_id, &self.se.snapshot);
         }
         if page_id == "gamerecording" {
             self.se.snapshot = serde_json::json!({"recording_loading": true});
@@ -750,8 +913,21 @@ impl App {
         self.apply_values();
         self.push_settings();
         // refresh the live values off the UI thread
+        let ds = self.ds.clone();
         std::thread::spawn(move || {
-            let snap = fetch_snapshot(page_id == "gamerecording");
+            let mut snap = fetch_snapshot(page_id == "gamerecording");
+            if page_id == "system" && snap.is_object() {
+                snap["t"] = crate::actions::bridge().and_then(|b| b.eval_json(&steam_bridge::telemetry::read()).ok()).unwrap_or(Value::Null);
+            }
+            if page_id == "notifications" && snap.is_object() {
+                snap["e"] = crate::actions::bridge().and_then(|b| b.eval_json(&steam_bridge::mail_settings::read())
+                    .map_err(|e| eprintln!("[deckshell] mail settings: {e}")).ok()).unwrap_or(Value::Null);
+            }
+            if matches!(page_id.as_str(), "system" | "downloads") && snap.is_object() { snap["selectors"] = settings_selectors::fetch(); }
+            if cards_page::is(&page_id) {
+                if !snap.is_object() { snap = serde_json::json!({}); }
+                if page_id == audio_page::PAGE { snap["a"] = audio_page::fetch(&ds); } else { snap["k"] = cards_page::fetch(&page_id, &ds); }
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 crate::with_app(|a| {
                     if response_is_current(&page_id, generation, &a.se.page_id(), a.se.storage_generation, a.router.current())
@@ -786,21 +962,8 @@ impl App {
 
     /// Toggle states from the snapshot.
     fn apply_values(&mut self) {
-        let mut nth = 0usize;
-        let mut cur = String::new();
-        let mut last_tok = String::new();
-        for (i, r) in self.se.rows.iter().enumerate() {
-            if r.k == 1 && !r.tok.is_empty() {
-                last_tok = r.tok.clone();
-                nth = 0;
-            }
-            if matches!(r.k, 2 | 3) {
-                if cur != last_tok {
-                    cur = last_tok.clone();
-                }
-                self.se.on[i] = toggle_state(&self.se.snapshot, binding(&last_tok, nth));
-                nth += 1;
-            }
+        for (i, bound) in toggle_bindings(&self.se.rows) {
+            self.se.on[i] = toggle_state(&self.se.snapshot, bound.map(|b| b.0));
         }
     }
 
@@ -813,9 +976,10 @@ impl App {
             self.apply_values();
             self.se.cf = focused.and_then(|t| self.se.rows.iter().position(|r| r.f && r.tok == t));
         }
-        if self.se.page_id() == power_page::PAGE && self.se.recording_menu.is_none() {
+        let page = self.se.page_id();
+        if (page == power_page::PAGE || cards_page::is(&page)) && self.se.recording_menu.is_none() {
             let old = self.se.cf.and_then(|i| self.se.rows.get(i)).map(|r| (r.tok.clone(), r.y));
-            self.se.rows = power_page::rows_for(&self.se.snapshot);
+            self.se.rows = if page == power_page::PAGE { power_page::rows_for(&self.se.snapshot) } else { cards_page::rows_for(&page, &self.se.snapshot) };
             self.se.on = vec![0; self.se.rows.len()];
             if self.se.cf.is_some() || self.se.zone == 1 {
                 self.se.cf = power_page::refocus(&self.se.rows, old.as_ref().map(|o| o.0.as_str()), old.as_ref().map_or(0., |o| o.1));
@@ -887,9 +1051,17 @@ impl App {
             super::anim_page::push(self);
             return;
         }
+        let page = self.se.page_id();
+        let cards = cards_page::is(&page);
         let mut rows: Vec<GPageRow> = self.se.rows.iter().enumerate().map(|(i, r)| {
             let mut row = to_grow(r, self.se.on.get(i).copied().unwrap_or(if matches!(r.k, 2 | 3) { -1 } else { 0 }));
             if r.k == 5 && r.f { row.label = field_text(&r.id).into(); }
+            if let Some(value) = settings_selectors::shown(&self.se.rows, i, &self.se.snapshot) { row.label = value.into(); }
+            if let Some((key, value)) = friend_choice(&self.se.rows, i) {
+                if let Some(now) = self.se.snapshot["f"][key].as_i64() { row.label = format!("{} {}", if now == value { '●' } else { '○' }, r.lab).into(); }
+            }
+            // drawn by the menu, not by the page
+            if r.tok.starts_with("recording-option:") { row.kind = 0; }
             if self.se.page_id() == "gamerecording" {
                 if r.k == 1 { row.label = r.lab.as_str().into(); }
                 row.desc = r.desc.as_str().into();
@@ -940,6 +1112,13 @@ impl App {
                 if matches!(r.k, 29 | 30) { let (label, desc) = power_page::card_texts(r); row.shift = label.into(); if r.k == 29 { row.desc = desc.into(); } }
                 if r.k == 27 { row.sub = power_page::slider_fill(&self.se.snapshot).into(); row.shift = power_page::slider_tick(&self.se.snapshot).into(); }
             }
+            if cards {
+                row.desc = r.desc.as_str().into();
+                row.on = cards_page::state(&page, r, &self.se.snapshot);
+                if r.k == 1 { row.label = r.lab.as_str().into(); row.sub = "tight".into(); }
+                if matches!(r.k, 29 | 30) { let (label, desc) = power_page::card_texts(r); row.shift = label.into(); if r.k == 29 { row.desc = desc.into(); } }
+                if r.k == 27 { row.sub = cards_page::slider_fill(r, &self.se.snapshot).into(); }
+            }
             if self.se.page_id() == "gamerecording" && self.se.recording_write.is_some() {
                 if matches!(r.k, 2 | 4) { row.on = -1; }
                 if r.tok == recording_settings::SAVE_STATUS { row.label = i18n::tr_ref("settings.save_the_settings_on_steam").into(); }
@@ -953,10 +1132,15 @@ impl App {
                     if r.k == 29 { row.desc = desc.into(); }
                 }
             }
-            if !matches!(self.se.page_id().as_str(), "storage" | power_page::PAGE | deck_as_controller::PAGE | updates_page::PAGE) {
+            if !cards && !matches!(self.se.page_id().as_str(), "storage" | power_page::PAGE | deck_as_controller::PAGE | updates_page::PAGE) {
                 // Reflow the legacy 1.2x content into the space beside the 360px rail.
                 row.x = (395.5 + (r.x * SC - 323.6) * 0.93).into();
                 row.w = (r.w * SC * 0.93).into();
+                // A name ends before the controls on its row; a row that is a button around another button is drawn as its name.
+                if let Some(x) = first_control(&self.se.rows, i) {
+                    if r.k == 4 && !r.lab.is_empty() { row.kind = 1; }
+                    if row.kind == 1 { row.w = row.w.min((x - r.x) * SC * 0.93 + LABEL_MARGIN); }
+                }
             }
             if let Some(img) = r.tok.strip_prefix("storage-art:").and_then(|s| s.parse::<u32>().ok()).and_then(|id| self.imgs.get(&(id, Kind::Header))) {
                 row.img = img.clone(); row.has_img = true;
@@ -982,7 +1166,7 @@ impl App {
         recording_settings::render_menu(&self.ui(), &self.se);
         st.set_is_anim(false);
         st.set_is_internet(false);
-        st.set_is_recording(matches!(self.se.page_id().as_str(), "gamerecording" | power_page::PAGE | deck_as_controller::PAGE | updates_page::PAGE));
+        st.set_is_recording(cards || matches!(self.se.page_id().as_str(), "gamerecording" | power_page::PAGE | deck_as_controller::PAGE | updates_page::PAGE));
         st.set_is_storage(self.se.page_id() == "storage");
         st.set_storage_modal(self.se.storage_sort_menu);
         st.set_storage_modal_start(option_start.unwrap_or(0) as i32);
@@ -1001,20 +1185,7 @@ impl App {
     /// Binding path (`c.key` client setting, `f.key` friend setting, `s.key` store setting, `w` wifi) of toggle row `i` and its
     /// current value, using the same token/nth bookkeeping as `apply_values`.
     fn toggle_binding(&self, i: usize) -> Option<(&'static str, usize)> {
-        let (mut nth, mut last_tok) = (0usize, String::new());
-        for (k, r) in self.se.rows.iter().enumerate() {
-            if r.k == 1 && !r.tok.is_empty() {
-                last_tok = r.tok.clone();
-                nth = 0;
-            }
-            if matches!(r.k, 2 | 3) {
-                if k == i {
-                    return binding(&last_tok, nth).map(|p| (p, nth));
-                }
-                nth += 1;
-            }
-        }
-        None
+        toggle_bindings(&self.se.rows).into_iter().find(|(k, _)| *k == i)?.1
     }
 
     /// A / click on a content element. Toggles write through the real setters (settingsStore / SteamClient.Settings, DRYRUN-gated)
@@ -1032,7 +1203,17 @@ impl App {
         if self.se.page_id() == "gamerecording" && self.se.recording_write.is_some() { self.toast(i18n::tr_ref("settings.waiting_to_save_settings_on_steam")); return; }
         if self.se.page_id() == "gamerecording" && self.recording_dropdown(&r) { return; }
         if self.se.page_id() == power_page::PAGE && self.power_activate(&r) { return; }
+        if cards_page::is(&self.se.page_id()) { return self.cards_activate(&r); }
         if r.tok != "#DeckShell_RecordingDuration" { self.se.pending = None; }
+        if let Some(option) = r.tok.strip_prefix("recording-option:").and_then(|v| v.parse().ok()) { return self.selector_chosen(option); }
+        if self.selector_open(i) { return; }
+        if let Some((key, value)) = friend_choice(&self.se.rows, i) {
+            if !self.se.snapshot["f"][key].is_i64() { return self.toast(&i18n::tr("power.toast.unavailable")); }
+            let value = Value::from(value);
+            crate::setters::friend_setting(key, &value);
+            self.se.snapshot["f"][key] = value;
+            return self.push_settings();
+        }
         if self.se.page_id() == "storage" {
             if r.tok == "storage-sort" { self.se.storage_sort_menu = true; self.show_storage(); self.se.cf = self.se.rows.iter().position(|r| r.tok == format!("storage-sort-option:{}", self.se.storage_sort % 3)); self.push_settings(); return; }
             if r.tok == "storage-direction" { self.se.storage_sort = (self.se.storage_sort + 3) % 6; self.show_storage(); return; }
@@ -1052,6 +1233,11 @@ impl App {
                     self.toast(i18n::tr_ref("settings.setup_is_not_available_in_the_current")); return;
                 }
                 let binding = self.toggle_binding(i);
+                let target = binding.and_then(|(p, _)| notification_target(p.strip_prefix("n.")?));
+                if target.is_some_and(|(kind, bit)| notification_feed_locked(&self.se.snapshot, kind, bit)) { return; }
+                if binding.is_some_and(|(p, _)| p == "e.fixed") && self.se.snapshot["e"].is_object() {
+                    return self.toast(&t_or("#Email_OptOut_UnableToOptOut", i18n::tr_ref("settings.mail_always_sent")));
+                }
                 let Some(on) = next_toggle_value(self.se.on.get(i).copied().unwrap_or(-1), binding.map(|b| b.0)) else {
                     self.toast(&t_or("#DeckShell_SettingUnavailable", i18n::tr_ref("settings.setup_unavailable_no_confirmed_state_or_processor")));
                     return;
@@ -1076,12 +1262,37 @@ impl App {
                                     crate::setters::client_setting(k, &val);
                                 }
                                 "f" => crate::setters::friend_setting(k, &val),
-                                "s" => crate::setters::write("store-setting", format!("settingsStore.settings.{k}={val}")),
+                                "m" => crate::setters::write("community-preference", format!("settingsStore.UpdateCommunityPreference({},{val})", crate::setters::js_str(k))),
+                                "n" => if let Some((kind, bit)) = target {
+                                    crate::setters::notification_target(kind, bit, on);
+                                    if on && self.se.snapshot["n"].is_object() { self.se.snapshot["n"][format!("{kind}.1")] = Value::Bool(true); }
+                                },
+                                // on = "only my own devices", the mode Steam's switch starts with
+                                "p" => {
+                                    let mode = Value::from(i64::from(on));
+                                    crate::setters::client_setting(k, &mode);
+                                    if self.se.snapshot["c"].is_object() { self.se.snapshot["c"][k] = mode; }
+                                }
+                                // "none at all" switches the others, so all of them are read back
+                                "e" => crate::setters::write_then_read("mail-settings", steam_bridge::mail_settings::set(k, on), steam_bridge::mail_settings::read(), |a, v| {
+                                    if a.se.page_id() != "notifications" || !a.se.snapshot.is_object() { return; }
+                                    a.se.snapshot["e"] = v;
+                                    a.apply_values();
+                                    a.push_settings();
+                                }),
+                                // The parts follow the main switch, so all of them are read back.
+                                "t" => crate::setters::write_then_read("telemetry", steam_bridge::telemetry::set(k, on), steam_bridge::telemetry::read(), |a, v| {
+                                    if a.se.page_id() != "system" || !a.se.snapshot.is_object() { return; }
+                                    a.se.snapshot["t"] = v;
+                                    a.apply_values();
+                                    a.push_settings();
+                                }),
                                 _ => {}
                             }
                             if self.se.snapshot.get(g).map(|x| x.is_object()).unwrap_or(false) {
                                 self.se.snapshot[g][k] = val;
                             }
+                            if g == "n" { self.apply_values(); }
                         }
                         crate::sound::play(if on { crate::sound::Snd::ToggleOn } else { crate::sound::Snd::ToggleOff });
                     }
@@ -1152,6 +1363,31 @@ impl App {
         });
     }
 
+    /// Steam's own report, saved to the Desktop. Sending it to Valve stays in Steam's dialog, which shows the text first.
+    fn save_system_report(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.toast(&system_report_text(None));
+        if crate::actions::dryrun() || deck_system::guard::active() {
+            eprintln!("[deckshell] DRYRUN system report");
+            return;
+        }
+        if REPORT_RUNNING.swap(true, Ordering::AcqRel) { return; }
+        let bridge = crate::actions::bridge();
+        std::thread::spawn(move || {
+            let result = bridge.map(|b| b.save_system_report());
+            eprintln!("[deckshell] system report: {result:?}");
+            REPORT_RUNNING.store(false, Ordering::Release);
+            let saved = matches!(result, Some(Ok(true)));
+            let _ = slint::invoke_from_event_loop(move || { crate::with_app(|a| a.toast(&system_report_text(Some(saved)))); });
+        });
+    }
+
+    /// The keyboard types into the page's first text field.
+    fn keyboard_preview(&mut self) {
+        FIELD_ACTIVE.with(|k| *k.borrow_mut() = "1".into());
+        super::osk::attach(self, FIELD_SINK);
+    }
+
     /// Buttons with a known Steam call. Destructive ones need a second press.
     fn settings_button(&mut self, r: &PRow) {
         let key = if r.tok.is_empty() { r.lab.clone() } else { r.tok.clone() };
@@ -1172,41 +1408,39 @@ impl App {
             if confirm(self, "offline") {
                 crate::setters::write("go-offline", "SteamClient.User.GoOffline()".into());
             }
-        } else if contains_label("settings.delete_browser_data") || key.contains("ClearBrowser") {
-            if confirm(self, "http-cache") {
-                crate::setters::write("clear-http-cache", "SteamClient.Settings.ClearAllHTTPCaches()".into());
+        } else if contains_label("settings.delete_browser_data") || (key == "#Button_Delete" && self.se.page_id() == "ingame") {
+            if confirm(self, "browser-data") {
+                crate::setters::write_and_tell("clear-browser-data", "SteamClient.Browser.ClearAllBrowsingData()".into(), i18n::tr("setters.browser_data_cleared"));
             }
         } else if key.contains("ClearDownloadCache") {
             if confirm(self, "dl-cache") {
-                crate::setters::write("clear-download-cache", "SteamClient.Settings.ClearDownloadCache()".into());
+                crate::setters::write_and_tell("clear-download-cache", "SteamClient.Settings.ClearDownloadCache()".into(), i18n::tr("setters.cache_cleared"));
             }
-        } else if key.contains("Settings_Internet_Custom_Network") {
+        } else if key == "#DeckShell_OpenInSteam" || key.contains("Settings_Internet_Custom_Network") {
             self.act(crate::actions::Act::Open(steam_control::SteamPage::Settings));
+        } else if key.contains("FamilyGroup_ManageFamily") {
+            self.act(crate::actions::Act::StorePage("account/familymanagement"));
         } else if key.contains("CheckForUpdates") || contains_label("settings.check_out") {
             self.updates_check_from_system();
         } else if key.contains("Settings_Keyboard_Preview") || contains_label("settings.keyboard") {
             // предпросмотр клавиатуры: ввод идёт в первое тестовое поле страницы
-            FIELD_ACTIVE.with(|k| *k.borrow_mut() = "1".into());
-            super::osk::attach(self, FIELD_SINK);
+            self.keyboard_preview();
         } else if key.contains("Settings_Keyboard_PointsShop_Visit") || contains_label("settings.point_shop") {
             self.act(crate::actions::Act::Open(steam_control::SteamPage::Store));
-        } else if key.contains("ThirdPartyLicenses") || contains_label("settings.third_party_license") || key.contains("Settings_SRSI_Run") {
-            crate::setters::write("open-runtimeinfo", "SteamClient.System.OpenRuntimeInfo()".into());
+        } else if key.contains("ThirdPartyLicenses") || contains_label("settings.third_party_license") {
+            // the page Steam's own licence dialog links to (sp.js:556264)
+            open_in_steam("steam://openurl/https://steamdeck-packages.steamos.cloud/archlinux-mirror/sources");
+        } else if key.contains("Settings_SRSI_Run") {
+            open_in_steam("steam://open/runtimeinfo");
         } else if key.contains("Settings_SystemReport_Start") || contains_label("settings.report") {
-            // Steam's sp.js:464507 checks the native result, decodes the reply,
-            // and fetches the report text. We cannot present that flow yet.
             self.se.pending = None;
-            self.toast(system_report_unavailable());
-        } else if key.contains("Settings_System_Factory_Reset") || contains_label("settings.factory_setting") {
-            // Native sp.js:349172 uses the service request with explicit reset_os
-            // and reset_user_data options. A guessed no-argument client method
-            // plus "press twice" is not that flow. Keep it unavailable.
+            self.save_system_report();
+        } else if r.pad.split(',').any(|m| m == "A") {
+            // Everything else is done in Steam's own settings, the factory reset too: its request takes explicit reset_os and
+            // reset_user_data options (sp.js:349172), which Steam's dialog asks for.
             self.se.pending = None;
-            self.toast(&t_or("#DeckShell_ActionUnavailable", i18n::tr_ref("settings.the_team_is_not_yet_available_on")));
-        } else {
-            self.se.pending = None;
-            eprintln!("[deckshell] {}settings button '{}' ({}) has no native equivalent wired", if crate::actions::dryrun() { "DRYRUN " } else { "" }, r.lab, r.tok);
-            self.toast(&t_or("#DeckShell_ActionUnavailable", i18n::tr_ref("settings.the_team_is_not_yet_available_on")));
+            self.toast(&t_or("#DeckShell_OpenedInSteam", i18n::tr_ref("steam_menu.open_to_steam")));
+            self.act(crate::actions::Act::Open(steam_control::SteamPage::Settings));
         }
     }
 
@@ -1327,6 +1561,7 @@ impl App {
             }
             self.push_settings(); return;
         }
+        if cards_page::is(&self.se.page_id()) && self.card_slider_step(a) { return; }
         if self.se.page_id() == power_page::PAGE {
             if self.power_slider_step(a) { return; }
             self.power_flush();
@@ -1443,9 +1678,9 @@ mod availability_tests {
 
     #[test]
     fn system_report_outcomes() {
-        // This action has no dispatch or success/error outcome until the full
-        // report flow is implemented; every activation reports unavailability.
-        assert_eq!(system_report_unavailable(), i18n::tr_ref("settings.system_reporting_not_available_on_deckshell"));
+        let texts = [None, Some(true), Some(false)].map(system_report_text);
+        assert!(texts.iter().all(|t| !t.is_empty() && !t.starts_with('#') && !t.starts_with("settings.")), "{texts:?}");
+        assert!(texts[0] != texts[1] && texts[1] != texts[2] && texts[0] != texts[2], "{texts:?}");
     }
 
     #[test]
@@ -1461,6 +1696,94 @@ mod availability_tests {
         assert!(!response_is_current("audio", 3, "audio", 3, &Route::Home));
         assert!(!response_is_current("storage", 3, "storage", 3, &Route::App(42)));
         assert!(response_is_current("storage", 3, "storage", 3, &Route::Settings("storage".into())));
+    }
+
+    #[test]
+    fn notification_columns_are_steam_targets_and_mail_subscriptions() {
+        let pages: Value = serde_json::from_str(PAGES_JSON).unwrap();
+        let rows = parse_rows(&pages["notifications"]);
+        let of = |i: usize| toggle_bindings(&rows).into_iter().find(|b| b.0 == i).unwrap().1.map(|b| b.0);
+        assert_eq!([34, 35, 36, 37].map(of), [Some("e.2"), Some("n.6.8"), Some("n.6.2"), Some("n.6.1")]);
+        assert_eq!([51, 73, 84, 110, 114, 116].map(of), [Some("e.fixed"), Some("e.5"), Some("e.3"), Some("e.7"), Some("e.14"), Some("e.all")]);
+        assert_eq!(toggle_state(&json!({"e": {"all": true, "2": null}}), of(34)), -1, "no marketing mail at all: nothing to choose");
+        assert_eq!([39, 41].map(of), [Some("n.5.8"), Some("n.5.1")]);
+        assert_eq!([98, 104].map(of), [Some("n.15.8"), Some("n.18.1")]);
+        assert_eq!(notification_target("6.8"), Some((6, 8)));
+        let snap = json!({"n": {"6.8": true, "6.2": false, "6.1": true, "5.8": false, "5.2": false, "5.1": true}});
+        assert_eq!(toggle_state(&snap, of(35)), 1);
+        assert_eq!(toggle_state(&Value::Null, of(35)), -1);
+        assert!(notification_feed_locked(&snap, 6, 1) && !notification_feed_locked(&snap, 6, 8) && !notification_feed_locked(&snap, 5, 1));
+    }
+
+    #[test]
+    fn a_selector_without_a_value_names_none_and_opens_steam() {
+        let pages: Value = serde_json::from_str(PAGES_JSON).unwrap();
+        for (page, i) in [("system", 2), ("system", 6), ("audio", 4), ("keyboard", 14), ("downloads", 2)] {
+            let r = &parse_captured_rows(&pages[page])[i];
+            assert_eq!((r.k, r.f, r.tok.as_str(), r.lab.as_str()), (4, true, "#DeckShell_OpenInSteam", i18n::tr_ref("settings.open_in_steam")), "{page} {i}");
+        }
+    }
+
+    #[test]
+    fn the_gamepad_reaches_every_button_that_answers_a() {
+        let pages: Value = serde_json::from_str(PAGES_JSON).unwrap();
+        let reach = |page: &str, tok: &str| parse_rows(&pages[page]).iter().any(|r| r.k == 4 && r.tok == tok && r.f);
+        for (page, tok) in [("family", "#FamilyGroup_ManageFamily"), ("system", "#Settings_Updates_CheckForUpdates"), ("system", "#ThirdPartyLicenses_Link"),
+            ("system", "#Settings_SystemReport_Start"), ("ingame", "#Button_Delete")] {
+            assert!(reach(page, tok), "{page} {tok}");
+        }
+        assert!(parse_rows(&pages["system"]).iter().all(|r| r.pad != "touch,mouse" || !r.f), "the row around a button is not a second stop");
+    }
+
+    #[test]
+    fn three_way_friend_buttons_are_told_from_rows_with_the_same_token() {
+        let pages: Value = serde_json::from_str(PAGES_JSON).unwrap();
+        let of = |page: &str| -> Vec<_> {
+            let rows = parse_rows(&pages[page]);
+            (0..rows.len()).filter_map(|i| friend_choice(&rows, i).map(|c| (i, c))).collect()
+        };
+        assert_eq!(of("notifications"), [(30, ("nChatFlashMode", 0)), (31, ("nChatFlashMode", 1)), (32, ("nChatFlashMode", 2))]);
+        assert_eq!(of("friends"), [(34, ("nChatFontSize", 1)), (35, ("nChatFontSize", 2)), (36, ("nChatFontSize", 3))]);
+    }
+
+    #[test]
+    fn names_know_the_control_they_must_not_cover() {
+        let pages: Value = serde_json::from_str(PAGES_JSON).unwrap();
+        let rows = |page: &str| parse_rows(&pages[page]);
+        assert_eq!(first_control(&rows("notifications"), 105), Some(810.), "the left one of two switches");
+        assert_eq!(first_control(&rows("notifications"), 1), Some(776.));
+        assert_eq!(first_control(&rows("ingame"), 16), Some(866.), "a row that is a button around a button");
+        assert_eq!(first_control(&rows("ingame"), 17), None);
+    }
+
+    #[test]
+    fn a_toggle_never_acts_for_an_earlier_label() {
+        let pages: Value = serde_json::from_str(PAGES_JSON).unwrap();
+        let fields: Value = serde_json::from_str(include_str!("../client_settings_fields.json")).unwrap();
+        let mut used = std::collections::HashMap::new();
+        for page in ["notifications", "friends", "downloads", "cloud", "ingame", "home", "display", "audio", "keyboard", "system"] {
+            let rows = parse_rows(&pages[page]);
+            for (i, bound) in toggle_bindings(&rows) {
+                let Some((path, _)) = bound else { continue };
+                if path == "e.fixed" { continue; } // mail Steam always sends: nothing is written
+                if let Some(key) = path.trim_start_matches('!').strip_prefix("c.") {
+                    assert!(fields[key].is_array(), "{page} row {i}: Steam has no client setting {key}");
+                }
+                assert_eq!(used.insert(path, (page, i)), None, "{page} row {i}: {path} is already another toggle");
+            }
+        }
+        let bound = |page: &str, i: usize| toggle_bindings(&parse_rows(&pages[page])).into_iter().find(|b| b.0 == i).unwrap().1.map(|b| b.0);
+        // These showed and wrote the setting of the row above them.
+        assert_eq!(bound("friends", 26), Some("f.bRememberOpenChats"));
+        assert_eq!(bound("ingame", 7), Some("c.overlay_restore_browser_tabs"));
+        assert_eq!(bound("system", 16), Some("t.enabled"), "crash reports are not the developer mode");
+        assert_eq!(bound("friends", 2), Some("m.bParenthesizeNicknames"));
+        assert_eq!([bound("notifications", 13), bound("notifications", 15), bound("notifications", 16)],
+            [Some("c.controller_low_battery_notification_sound"), Some("c.logged_in_as_user_notification_toast"), Some("c.logged_in_as_user_notification_sound")]);
+        assert_eq!(bound("system", 12), None, "the start-up mode is changed in Steam only");
+        assert_eq!(toggle_state(&json!({"c": {"download_peer_content": 2}}), bound("downloads", 16)), 1);
+        assert_eq!(toggle_state(&json!({"c": {"download_peer_content": 0}}), bound("downloads", 16)), 0);
+        assert_eq!(bound("display", 6), None, "windowed mode is not the automatic scale");
     }
 
     #[test]
@@ -1621,8 +1944,8 @@ mod rail_focus_tests {
         let label = rows.iter().find(|r| r.k == 1 && r.lab == i18n::tr_ref("settings.capture.system.3.label")).expect("status label row");
         let button = rows.iter().find(|r| r.k == 4 && r.tok == "#Settings_Updates_CheckForUpdates").expect("check-updates button");
         assert!(label.x + label.w <= button.x, "label ends at {} but the button starts at {}", label.x + label.w, button.x);
-        // the label stays on the page's column and keeps its description
-        assert!(label.x >= 240.0 && label.w > 300.0 && !label.desc.is_empty(), "label geometry {label:?}");
+        // the label stays on the page's column; the captured "all updates installed" is not this device's state
+        assert!(label.x >= 240.0 && label.w > 300.0 && label.desc.is_empty() && label.full.is_empty(), "label geometry {label:?}");
         // no focusable row on the page is partly covered by another row (the generic lint, scoped to this page)
         let fo: Vec<&PRow> = rows.iter().filter(|r| r.f).collect();
         for a in &fo {

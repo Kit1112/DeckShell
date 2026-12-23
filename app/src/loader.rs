@@ -39,6 +39,10 @@ pub(crate) enum Job {
     Clip { id: u32, kind: Kind, path: PathBuf },
 }
 
+/// A request that fell out of the full queue before a worker took it.
+#[derive(Clone, Copy, Debug)]
+pub enum Lost { Still(u32, Kind), Clip(u32, Kind), Anim(u32) }
+
 pub type AnimFrames = Vec<(SharedPixelBuffer<Rgba8Pixel>, u32)>;
 
 struct Queue {
@@ -122,6 +126,12 @@ fn decimate(v: &[media::Frame]) -> Vec<(&media::Frame, u32)> {
     out
 }
 
+/// A damaged file may make a decoder panic. That is a failed decode: it must not end the worker, or after a few such files no
+/// picture would load until the next start.
+pub(crate) fn guarded<T>(decode: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).ok().flatten()
+}
+
 fn avg_color(f: &media::Frame) -> [u8; 3] {
     let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
     for px in f.rgba.chunks_exact(4).step_by(37) {
@@ -165,10 +175,10 @@ impl Loader {
                         Job::NativeThumbnail { ticket, steam_root } => {
                             if q.native_thumbnail_epoch.load(Ordering::Acquire)!=ticket.epoch { continue; }
                             let started=Instant::now();
-                            let pixels=if let Some((full, thumb)) = &ticket.key.screenshot {
+                            let pixels=guarded(|| if let Some((full, thumb)) = &ticket.key.screenshot {
                                 crate::screens::media::media_thumbs::read_screenshot(full, thumb.as_deref())
                             } else { crate::screens::media::media_thumbs::read_thumbnail(
-                                &steam_root,ticket.key.account,&ticket.key.clip_id,&ticket.key.url) };
+                                &steam_root,ticket.key.account,&ticket.key.clip_id,&ticket.key.url) });
                             if q.native_thumbnail_epoch.load(Ordering::Acquire)!=ticket.epoch { continue; }
                             if crate::diag::enabled() {
                                 crate::diag::log("native_thumbnail_done",serde_json::json!({"success":pixels.is_some(),"decode_ms":started.elapsed().as_millis(),"queue_ms":started.duration_since(queued_at).as_millis()}));
@@ -187,7 +197,7 @@ impl Loader {
                             if crate::diag::enabled() {
                                 crate::diag::log("loader_still_start", serde_json::json!({"id": id, "kind": format!("{kind:?}"), "epoch": ep, "path": path.display().to_string(), "queue_ms": started_at.duration_since(queued_at).as_millis()}));
                             }
-                            let fr = ds.thumbnail(&path, w, h);
+                            let fr = guarded(|| ds.thumbnail(&path, w, h));
                             let dimensions = fr.as_ref().map(|f| format!("{}x{}", f.width, f.height)).unwrap_or_else(|| "FAILED".into());
                             if std::env::var_os("DECKSHELL_ARTLOG").is_some() {
                                 eprintln!("[art] {id} {kind:?} {} -> {dimensions}", path.display());
@@ -213,7 +223,7 @@ impl Loader {
                         Job::Clip { id, kind, path } => {
                             if q.epoch_of((id, kind)) != ep { continue; }
                             let (w, h) = kind.max_size();
-                            let clip = media::open_clip(&path, w, h, clip_min_ms(kind, anim_min_ms())).ok().map(Arc::new);
+                            let clip = guarded(|| media::open_clip(&path, w, h, clip_min_ms(kind, anim_min_ms())).ok().map(Arc::new));
                             if std::env::var_os("DECKSHELL_ARTLOG").is_some() {
                                 eprintln!("[clip] {id} {kind:?} {} -> {}", path.display(), clip.as_ref().map(|c| format!("{} frames {}x{} {} ms", c.len(), c.width, c.height, c.total_ms())).unwrap_or_else(|| "FAILED".into()));
                             }
@@ -224,9 +234,9 @@ impl Loader {
                         }
                         Job::Anim { id, path } => {
                             if q.epoch_of((id, Kind::Capsule)) != ep { continue; }
-                            let frames: Option<AnimFrames> = ds.animation(&path, 200, 300).map(|v| {
+                            let frames: Option<AnimFrames> = guarded(|| ds.animation(&path, 200, 300).map(|v| {
                                 decimate(&v).into_iter().filter_map(|(f, d)| to_buf(f).map(|b| (b, d))).collect()
-                            });
+                            }));
                             let callback_q = q.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 apply_if_current(&callback_q, (id, Kind::Capsule), ep, || { crate::with_app(|a| a.on_anim(id, frames)); });
@@ -281,13 +291,21 @@ impl Loader {
             if let Some((job, dropped_ep, _)) = g.pop_front() {
                 if let Job::NativeThumbnail {ticket,..} = job {
                     let _=slint::invoke_from_event_loop(move || { crate::with_app(|a| a.on_native_thumbnail_ready(ticket,None)); });
-                } else if crate::diag::enabled() {
-                    match job {
+                } else {
+                    // The app remembers what it asked for; without this the picture would never be asked for again.
+                    let lost = match &job {
+                        Job::Still { id, kind, .. } => Lost::Still(*id, *kind),
+                        Job::Clip { id, kind, .. } => Lost::Clip(*id, *kind),
+                        Job::Anim { id, .. } => Lost::Anim(*id),
+                        Job::NativeThumbnail {..} => unreachable!(),
+                    };
+                    let _=slint::invoke_from_event_loop(move || { crate::with_app(|a| a.on_load_dropped(lost)); });
+                    if crate::diag::enabled() { match job {
                         Job::NativeThumbnail {..} => unreachable!(),
                         Job::Still { id, kind, path } => crate::diag::log("loader_queue_overflow", serde_json::json!({"id": id, "kind": format!("{kind:?}"), "epoch": dropped_ep, "path": path.display().to_string(), "queue_len": g.len()})),
                         Job::Clip { id, kind, path } => crate::diag::log("loader_queue_overflow", serde_json::json!({"id": id, "kind": format!("{kind:?}"), "path": path.display().to_string(), "queue_len": g.len()})),
                         Job::Anim { id, path } => crate::diag::log("loader_queue_overflow", serde_json::json!({"id": id, "kind": "Anim", "path": path.display().to_string(), "queue_len": g.len()})),
-                    }
+                    } }
                 }
             }
         }
@@ -323,6 +341,11 @@ mod native_thumbnail_queue_tests {
         assert!(!applied);
         apply_if_current(&loader.q, key, loader.q.epoch_of(key), || applied = true);
         assert!(applied);
+    }
+    #[test]
+    fn a_panicking_decoder_is_a_failed_decode() {
+        assert_eq!(guarded(|| -> Option<u8> { panic!("broken picture") }), None);
+        assert_eq!(guarded(|| Some(1)), Some(1));
     }
     #[test]
     fn logo_clips_are_capped_at_30_fps_and_hero_keeps_the_cover_rate() {

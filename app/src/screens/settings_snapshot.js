@@ -39,6 +39,9 @@
     } catch (_) { fin(); }
     setTimeout(fin, 700);
   });
-  return dim.then(() => ({ c: scalars(S.m_ClientSettings), f: scalars(S.m_FriendSettings), s,
+  // Settings -> Notifications: "<type>.<target bit>" -> on (1 feed, 2 mobile, 8 toast; e-mail is a separate service).
+  const n = {};
+  try { for (const p of S.notificationPreferences || []) for (const bit of [1, 2, 8]) n[`${p.notification_type}.${bit}`] = (p.notification_targets & bit) === bit; } catch (_) {}
+  return dim.then(() => ({ n, c: scalars(S.m_ClientSettings), f: scalars(S.m_FriendSettings), m: scalars(S.communityPreferences), s,
     w: !!(window.SystemNetworkStore && window.SystemNetworkStore.isWifiEnabled), tz: S.m_strTimeZoneID, power }));
 })()

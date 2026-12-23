@@ -80,6 +80,7 @@ pub struct NavIds {
 pub enum MenuKind {
     Sort,
     Filter,
+    FilterAdvanced,
     Tile(usize),
     Manage(u32),
     Tab,
@@ -92,6 +93,8 @@ pub enum MenuAct {
     Sort(usize),
     Filter(usize),
     Advanced,
+    Option(usize),
+    FilterBack,
     Launch(usize),
     Install(usize),
     Favorite(usize),
@@ -104,7 +107,36 @@ pub enum MenuAct {
     TabMaster,
     Media(super::media::MediaOp),
     Dl(super::downloads_menu::Op),
+    /// Index in the device list of the Downloads page.
+    DlDevice(usize),
     Cancel,
+}
+
+/// "Show Advanced" options, tokens `#FilterElement_<name>`: the play state first, then `steam_bridge::APP_FEATURES`.
+const PLAY_STATES: [&str; 3] = ["Installed", "PlayedPreviously", "Unplayed"];
+fn advanced_options() -> impl Iterator<Item = &'static str> { PLAY_STATES.into_iter().chain(steam_bridge::APP_FEATURES) }
+
+/// Every chosen option must hold (Steam `AppFilter`: groups without "any" match on all of them).
+fn advanced_ok(on: u32, installed: bool, played: bool, features: u32) -> bool {
+    let state = u32::from(installed) | u32::from(played) << 1 | u32::from(!played) << 2;
+    on & !(state | features << PLAY_STATES.len()) == 0
+}
+
+/// Toggle an option; "played" and "not played" exclude each other as in Steam.
+fn advanced_toggle(on: u32, i: usize) -> u32 {
+    let next = on ^ 1 << i;
+    match i {
+        1 => next & !(1 << 2),
+        2 => next & !(1 << 1),
+        _ => next,
+    }
+}
+
+/// Rows of a long menu that fit the screen, the focused one among them.
+const MENU_ROWS: usize = 8;
+fn menu_window(focus: usize, len: usize) -> std::ops::Range<usize> {
+    let start = focus.saturating_sub(MENU_ROWS / 2).min(len.saturating_sub(MENU_ROWS));
+    start..len.min(start + MENU_ROWS)
 }
 
 pub struct MItem {
@@ -122,6 +154,12 @@ pub struct Menu {
     pub items: Vec<MItem>,
     pub focus: usize,
     pub current: Option<usize>,
+}
+
+impl Menu {
+    fn window(&self) -> std::ops::Range<usize> {
+        if self.kind == MenuKind::FilterAdvanced { menu_window(self.focus, self.items.len()) } else { 0..self.items.len() }
+    }
 }
 
 pub struct State {
@@ -157,6 +195,8 @@ pub struct State {
     /// X filter: 0 Verified, 1 +Playable, 2 all (default, collectionFilterGamepad)
     pub filter: usize,
     pub filter_read: bool,
+    /// Chosen "Show Advanced" options (bits of `advanced_options`), for this session only.
+    pub advanced: u32,
 }
 
 fn clock_ms() -> f64 {
@@ -215,6 +255,7 @@ impl State {
             menu: None,
             filter: 2,
             filter_read: false,
+            advanced: 0,
         }
     }
     pub fn tab_id(&self) -> String {
@@ -260,7 +301,7 @@ pub fn wire(ui: &AppWindow) {
     }));
     st.on_menu_picked(|i| super::defer(move |a| {
         if let Some(m) = a.lb.menu.as_mut() {
-            m.focus = (i.max(0) as usize).min(m.items.len().saturating_sub(1));
+            m.focus = (m.window().start + i.max(0) as usize).min(m.items.len().saturating_sub(1));
         }
         a.handle(Action::A);
     }));
@@ -358,10 +399,17 @@ impl App {
     /// X-dialog compat filter (collectionFilterGamepad): 0 Verified only, 1 Verified + Playable, 2 everything. The Non-Steam tab
     /// ignores it (ignoreFiltering, library.json). Unknown/unsupported apps are hidden by levels 0 and 1 like Steam.
     fn filter_ok(&self, g: &Game) -> bool {
-        if self.lb.filter >= 2 || matches!(self.lb.tabs.get(self.lb.tab), Some(TabKind::NonSteam)) {
+        if matches!(self.lb.tabs.get(self.lb.tab), Some(TabKind::NonSteam)) {
             return true;
         }
-        let c = self.extras.get(&g.app_id).map(|e| e.compat).unwrap_or(0);
+        let extra = self.extras.get(&g.app_id);
+        if !advanced_ok(self.lb.advanced, g.installed, g.last_played.is_some(), extra.map_or(0, |e| e.features)) {
+            return false;
+        }
+        if self.lb.filter >= 2 {
+            return true;
+        }
+        let c = extra.map(|e| e.compat).unwrap_or(0);
         match self.lb.filter {
             0 => c >= 3,
             _ => c >= 2,
@@ -392,6 +440,9 @@ impl App {
 
     /// Footer X chip text: the active compat filter, else "no filter" (Library_FilteredBy / _None).
     pub fn filter_token(&self) -> &'static str {
+        if self.lb.advanced != 0 {
+            return "#Library_FilteredBy_Advanced";
+        }
         match self.lb.filter {
             0 => "#HardwareVariant_SteamDeck_Verified",
             1 => "#DeckVerified_CategoryLabel_Playable",
@@ -1170,6 +1221,13 @@ impl App {
                 focus = self.lb.filter;
                 current = Some(self.lb.filter);
             }
+            MenuKind::FilterAdvanced => {
+                title = t_or("#Library_FilterCollectionTitle", i18n::tr_ref("library.library_filters"));
+                for (i, name) in advanced_options().enumerate() {
+                    items.push(it(t_or(&format!("#FilterElement_{name}"), name), 0, i == PLAY_STATES.len(), false, MenuAct::Option(i)));
+                }
+                items.push(it(t_or("#Button_Back", i18n::tr_ref("library.back")), 0, true, false, MenuAct::FilterBack));
+            }
             MenuKind::Tile(gi) => {
                 let g = &self.games()[gi];
                 let installed = g.installed || g.kind == GameKind::Shortcut;
@@ -1245,24 +1303,28 @@ impl App {
         let ui = self.ui();
         let st = ui.global::<LibraryState>();
         let Some(m) = self.lb.menu.as_ref() else { return };
-        st.set_menu_labels(ModelRc::new(VecModel::from(m.items.iter().map(|i| SharedString::from(i.label.as_str())).collect::<Vec<_>>())));
+        let win = m.window();
+        let first = win.start;
+        let shown = &m.items[win];
+        let chosen = |i: &MItem| matches!(i.act, MenuAct::Option(n) if self.lb.advanced >> n & 1 == 1);
+        st.set_menu_labels(ModelRc::new(VecModel::from(shown.iter().map(|i| SharedString::from(i.label.as_str())).collect::<Vec<_>>())));
         st.set_menu_flags(ModelRc::new(VecModel::from(
-            m.items.iter().map(|i| i.kind + if i.sep { 4 } else { 0 } + if i.arrow { 8 } else { 0 }).collect::<Vec<i32>>(),
+            shown.iter().map(|i| i.kind + if i.sep { 4 } else { 0 } + if i.arrow { 8 } else { 0 } + if chosen(i) { 32 } else { 0 }).collect::<Vec<i32>>(),
         )));
-        st.set_menu_focus(m.focus as i32);
+        st.set_menu_focus((m.focus - first) as i32);
         st.set_menu_current(m.current.map(|c| c as i32).unwrap_or(-1));
         st.set_menu_title(m.title.as_str().into());
-        st.set_sort_focus(m.focus as i32);
+        st.set_sort_focus((m.focus - first) as i32);
         // geometry from the ledger rows: sort list-items x 375 css / w 317 / first at y 55; tile dialog x 394 / w 280, items from y 166; filter button x 235 / w 597
         let (x, y, w, role) = match m.kind {
             MenuKind::Sort => (450.0, 8.4, 380.4, "list-item"),
-            MenuKind::Filter => (282.0, 72.0, 716.4, "menu-item"),
+            MenuKind::Filter | MenuKind::FilterAdvanced => (282.0, 72.0, 716.4, "menu-item"),
             MenuKind::Tile(_) | MenuKind::Manage(_) | MenuKind::Tab | MenuKind::Media | MenuKind::Download => (472.8, 181.2, 336.0, "menu-item"),
         };
         let tile = matches!(m.kind, MenuKind::Tile(_) | MenuKind::Manage(_) | MenuKind::Tab | MenuKind::Media | MenuKind::Download);
         st.set_menu_pad_top(if tile { 18.0 } else { 0.0 });
         st.set_menu_pad_bottom(if tile { 48.0 } else { 0.0 });
-        st.set_menu_page(matches!(m.kind, MenuKind::Filter));
+        st.set_menu_page(matches!(m.kind, MenuKind::Filter | MenuKind::FilterAdvanced));
         st.set_menu_x(x);
         st.set_menu_y(y);
         st.set_menu_w(w);
@@ -1312,8 +1374,19 @@ impl App {
                 return;
             }
             MenuAct::Advanced => {
-                self.close_menu();
-                self.toast(&t_or("#Button_Manage", i18n::tr_ref("library.unavailable_at_deckshell")));
+                self.open_menu(MenuKind::FilterAdvanced);
+                return;
+            }
+            MenuAct::FilterBack => {
+                self.open_menu(MenuKind::Filter);
+                return;
+            }
+            MenuAct::Option(i) => {
+                self.lb.advanced = advanced_toggle(self.lb.advanced, i);
+                let keep = self.focused_lib_game().map(|g| self.games()[g].app_id);
+                self.rebuild_view(keep);
+                self.update_hint();
+                self.sync_menu();
                 return;
             }
             MenuAct::Launch(gi) => {
@@ -1359,6 +1432,11 @@ impl App {
                 self.dl_op(op);
                 return;
             }
+            MenuAct::DlDevice(i) => {
+                self.close_menu();
+                self.dl_device_chosen(i);
+                return;
+            }
             MenuAct::Media(super::media::MediaOp::Delete) => {
                 self.close_menu();
                 self.media_menu_delete();
@@ -1398,6 +1476,7 @@ impl App {
                 let MenuKind::Manage(id) = m.kind else { unreachable!() };
                 return self.activate_menu(MenuAct::TileBack(id));
             }
+            Action::B if m.kind == MenuKind::FilterAdvanced => return self.activate_menu(MenuAct::FilterBack),
             Action::B | Action::Y | Action::X | Action::Menu => return self.close_menu(),
             _ => return,
         }

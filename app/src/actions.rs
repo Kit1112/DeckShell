@@ -53,6 +53,8 @@ pub enum Act {
     CreateChatGroup,
     NotifDismiss(u64),
     OpenAccount,
+    /// A page of the Steam store site, by its path.
+    StorePage(&'static str),
     StoreSearch(String),
 }
 
@@ -184,6 +186,17 @@ fn write_volume(ds: &DataSource, value: f32) -> Result<(), String> {
     let result = ds.set_volume(value).map_err(|e| e.to_string());
     crate::diag::log("level.write", serde_json::json!({"brightness": false, "value": value, "path": "system", "ok": result.is_ok()}));
     result
+}
+
+/// Microphone gain from the QAM slider: one writer, only the newest value (a process per step finished in random order).
+pub fn set_mic_volume(value: f32) {
+    if dryrun() {
+        eprintln!("[deckshell] DRYRUN qam mic volume {value:.2}");
+        return;
+    }
+    static QUEUE: Mutex<LevelQueue> = Mutex::new(LevelQueue { active: false, latest: None, generation: 0, last: None });
+    if !QUEUE.lock().unwrap().submit(value) { return; }
+    std::thread::spawn(|| drain_level_queue(&QUEUE, |v| deck_system::set_mic_volume(v).map_err(|e| e.to_string())));
 }
 
 /// Volume from the QAM slider. Serialized like brightness: a drag keeps only the latest value.
@@ -325,7 +338,7 @@ mod launch_tests {
 fn delegates_steam_ui(act: &Act) -> bool {
     matches!(act, Act::Open(_) | Act::OpenStore(_) | Act::Achievements(_) | Act::Properties(_)
         | Act::Controller(_) | Act::OpenChat(_) | Act::FriendProfile(_) | Act::OpenChatGroup(_) | Act::FriendsInvites | Act::CreateChatGroup
-        | Act::OpenAccount | Act::StoreSearch(_))
+        | Act::OpenAccount | Act::StorePage(_) | Act::StoreSearch(_))
 
 }
 
@@ -379,6 +392,7 @@ fn exec(act: Act, ds: &DataSource) {
         (Act::CreateChatGroup, Some(b)) => via(Some(b.friends_create_group())),
         (Act::NotifDismiss(id), Some(b)) => via(Some(b.notification_dismiss(*id))),
         (Act::OpenAccount, Some(b)) => via(Some(b.open_account())),
+        (Act::StorePage(path), Some(b)) => via(Some(b.open_store_page(path))),
         (Act::StoreSearch(t), Some(b)) => via(Some(b.open_store_search(t))),
         (Act::NotificationsViewed, Some(b)) => via(Some(b.notifications_viewed())),
         _ => false,
@@ -415,6 +429,7 @@ fn exec(act: Act, ds: &DataSource) {
         Act::SetBluetooth(on) => ds.set_bluetooth(on),
         Act::SetProfile(p) => ds.set_profile(&p),
         Act::OpenAccount => log(&act, steam_control::open_url("steam://openurl/https://store.steampowered.com/account/")),
+        Act::StorePage(path) => log(&act, steam_control::open_url(&format!("steam://openurl/https://store.steampowered.com/{path}"))),
         Act::StoreSearch(ref t) => log(&act, steam_control::open_url(&format!("steam://openurl/https://store.steampowered.com/search/?term={}", urlenc(t)))),
         Act::OpenChat(_) | Act::OpenChatGroup(_) | Act::FriendsInvites | Act::CreateChatGroup => ds.open(SteamPage::Friends),
         Act::FriendProfile(acc) => log(&act, steam_control::open_url(&format!("steam://url/SteamIDPage/{}", 76561197960265728u64 + acc as u64))),
@@ -559,6 +574,20 @@ fn apply_overlay(b: &mut impl OverlayBackend, level: i32) -> (Option<i32>, bool)
     (None, true)
 }
 
+/// After an ambiguous write: the level once it has stopped changing (five equal reads, 2 s apart), when a late write
+/// can no longer overtake a new one. `None`: Steam did not give a stable answer in about a minute.
+fn settled_overlay(b: &mut impl OverlayBackend) -> Option<i32> {
+    let (mut last, mut same) = (None, 0);
+    for _ in 0..30 {
+        for _ in 0..20 { b.wait(); }
+        let now = b.state().and_then(|v| observed_perf_overlay(&v));
+        same = if now.is_some() && now == last { same + 1 } else { 0 };
+        if same == 4 { return now; }
+        last = now;
+    }
+    None
+}
+
 #[cfg(test)]
 mod overlay_queue_tests {
     use super::*;
@@ -648,28 +677,49 @@ mod overlay_queue_tests {
         assert_eq!(apply_overlay(&mut b, 1), (None, true));
         assert!(!b.pending.is_empty());
     }
+    #[test]
+    fn an_ambiguous_write_blocks_only_until_the_level_settles() {
+        let mut b = Fake::new();
+        assert_eq!(apply_overlay(&mut b, 0), (Some(0), false));
+        b.delay = 11;
+        assert_eq!(apply_overlay(&mut b, 1), (None, true));
+        assert_eq!(settled_overlay(&mut b), Some(1), "the late write is seen, not overtaken");
+        assert!(b.pending.is_empty());
+        b.delay = 2;
+        assert_eq!(apply_overlay(&mut b, 0), (Some(0), false));
+        b.online = false;
+        assert_eq!(settled_overlay(&mut b), None);
+    }
 }
 
-/// One worker serializes requests. An ambiguous write blocks later writes.
+/// One worker serializes requests. An ambiguous write blocks later writes until Steam's level has settled.
 pub fn set_perf_overlay(generation: u64, level: i32, mango: bool) {
     use std::sync::{mpsc, OnceLock};
     static TX: OnceLock<mpsc::Sender<(u64, i32, bool)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<(u64, i32, bool)>();
         std::thread::spawn(move || {
-            let mut poisoned = false;
             while let Ok(request) = rx.recv() {
                 let (generation, level, mango) = latest_request(&rx, request);
-                let (observed, ambiguous) = if !poisoned && !dryrun() {
+                let (observed, ambiguous) = if !dryrun() {
                     if mango {
                         match crate::mango_config::write(level) {
                             Ok(()) => (crate::mango_config::read(), false),
-                            Err(e) => { eprintln!("[deckshell] MangoApp config write failed: {e}"); (None, true) }
+                            // A local file, nothing arrives late: what it holds now is the level.
+                            Err(e) => { eprintln!("[deckshell] MangoApp config write failed: {e}"); (crate::mango_config::read(), false) }
                         }
                     } else { bridge().map(|mut b| apply_overlay(&mut b, level)).unwrap_or((None, false)) }
-                } else { (None, poisoned) };
-                poisoned |= ambiguous;
+                } else { (None, false) };
                 let _ = slint::invoke_from_event_loop(move || { crate::with_app(|a| a.on_perf_overlay_result(generation, observed, ambiguous)); });
+                if !ambiguous { continue; }
+                let level = loop {
+                    match bridge().and_then(|mut b| settled_overlay(&mut b)) {
+                        Some(level) => break level,
+                        None => std::thread::sleep(std::time::Duration::from_secs(10)),
+                    }
+                };
+                while rx.try_recv().is_ok() {}
+                let _ = slint::invoke_from_event_loop(move || { crate::with_app(|a| a.on_perf_overlay_settled(level)); });
             }
         });
         tx

@@ -77,6 +77,8 @@ pub struct Menu {
     cdkeys: bool,
     /// (Family View active and unlocked, app in block list); None when the parental store is not reachable
     fam: Option<(bool, bool)>,
+    /// Marked as private; None when Steam did not say
+    private: Option<bool>,
     with_primary: bool,
 }
 
@@ -157,8 +159,8 @@ impl App {
                         family_active: m.fam.map(|f| f.0).unwrap_or(false),
                         in_block_list: m.fam.map(|f| f.1).unwrap_or(false),
                         mod_or_shortcut: g.kind == GameKind::Shortcut,
-                        // private-apps data and CancelLicenseForApp live behind the CM transport (not reachable from page JS): see SPEC "Verify live"
-                        private: None,
+                        private: m.private,
+                        // Removing a licence cannot be undone: it stays in Steam's own UI.
                         removable_license: false,
                     },
                     a,
@@ -192,7 +194,7 @@ impl App {
         let top = self.mn_top(gi);
         self.gm.mn.levels = vec![Level { title: self.games()[gi].name.clone(), items: top, idx: 0 }];
         let js = format!(
-            "(()=>{{const id={id};const c=collectionStore;return {{colls:{uc}.filter(x=>x.bAllowsDragAndDrop&&!c.BIsSystemCollectionId(x.id)&&!c.BIsPartnerCollectionId(x.id)).map(x=>[x.id,x.displayName,x.apps.has(id)]),hidden:!!c.BIsHidden(id),fav:!!c.BIsFavorite(id),cdkeys:!!appDetailsStore.GetAppDetails(id)?.bShowCDKeyInMenus,fam:(()=>{{const p=window.parentalStore||window.g_ParentalStore;const o=appStore.GetAppOverviewByAppID(id);return p&&o?[!!p.isEnabled&&!p.isParentalLocked,!!o.BIsAppInBlockList()]:null}})()}}}})()"
+            "(()=>{{const id={id};const c=collectionStore;return {{colls:{uc}.filter(x=>x.bAllowsDragAndDrop&&!c.BIsSystemCollectionId(x.id)&&!c.BIsPartnerCollectionId(x.id)).map(x=>[x.id,x.displayName,x.apps.has(id)]),hidden:!!c.BIsHidden(id),fav:!!c.BIsFavorite(id),cdkeys:!!appDetailsStore.GetAppDetails(id)?.bShowCDKeyInMenus,private:typeof appStore.BIsAppPrivate==='function'?!!appStore.BIsAppPrivate(id):null,fam:(()=>{{const p=window.parentalStore||window.g_ParentalStore;const o=appStore.GetAppOverviewByAppID(id);return p&&o?[!!p.isEnabled&&!p.isParentalLocked,!!o.BIsAppInBlockList()]:null}})()}}}})()"
         );
         setters::read(js, move |a, v: Value| {
             if !a.gm.mn.open || v.is_null() {
@@ -207,6 +209,7 @@ impl App {
             m.hidden = v["hidden"].as_bool().unwrap_or(false);
             m.fav = v["fav"].as_bool();
             m.cdkeys = v["cdkeys"].as_bool().unwrap_or(false);
+            m.private = v["private"].as_bool();
             m.fam = v["fam"].as_array().map(|f| (f[0].as_bool().unwrap_or(false), f[1].as_bool().unwrap_or(false)));
             a.gmenu_rebuild_levels();
             a.sync_game();
@@ -379,20 +382,18 @@ impl App {
             MAct::NewCollection => {
                 close(self);
                 let title = t_or("#GameAction_AddToCollectionOption_NewCollection", i18n::tr_ref("manage.new_collection"));
-                crate::screens::properties::prompt(self, title, String::new(), Box::new(move |a, name| {
+                crate::screens::properties::prompt(self, title, String::new(), Box::new(move |_, name| {
                     let name = name.trim().to_string();
                     if name.is_empty() {
                         return;
                     }
-                    setters::write("new-collection", format!("(async()=>{{const c=collectionStore.NewUnsavedCollection({},undefined,[{id}]);await c.Save()}})()", js_str(&name)));
-                    a.toast(&name);
+                    setters::write_and_tell("new-collection", format!("(async()=>{{const c=collectionStore.NewUnsavedCollection({},undefined,[{id}]);await c.Save()}})()", js_str(&name)), name);
                 }));
             }
             MAct::Hide(on) => {
                 close(self);
-                setters::write("hide", format!("collectionStore.SetAppsAsHidden([{id}],{on})"));
                 let n = self.games()[gi].name.clone();
-                self.toast(&format!("{}: {n}", if on { t_or("#GameAction_AddToHidden", i18n::tr_ref("manage.hide_this_game")) } else { t_or("#GameAction_RemoveFromHidden", i18n::tr_ref("manage.remove_from_hidden")) }));
+                setters::write_and_tell("hide", format!("collectionStore.SetAppsAsHidden([{id}],{on})"), format!("{}: {n}", if on { t_or("#GameAction_AddToHidden", i18n::tr_ref("manage.hide_this_game")) } else { t_or("#GameAction_RemoveFromHidden", i18n::tr_ref("manage.remove_from_hidden")) }));
             }
             MAct::CdKeys => {
                 close(self);
@@ -403,11 +404,24 @@ impl App {
                 // sp.js:498937: Q.jR.SetAppBlockedState(apps, blocked)
                 setters::write("family", format!("(window.parentalStore||window.g_ParentalStore).SetAppBlockedState([{id}],{block})"));
             }
-            MAct::Private(_) | MAct::RemoveLicense => {
-                // unreachable until the live check finds a JS handle (SPEC "Verify live"); log-only
+            MAct::Private(on) => {
                 close(self);
-                crate::setters::write("manage-unsupported", "0".to_string());
+                let set = move || setters::write("private", steam_bridge::app_options::set_private(id, false, on));
+                // Steam asks before hiding a game from friends (sp.js Ye: PrivateAppDialog), not before showing it again.
+                if on {
+                    crate::screens::properties::confirm(
+                        self,
+                        t_or("#GameAction_MarkAsPrivate", i18n::tr_ref("manage.mark_as_private")),
+                        t_or("#AppProperties_Privacy_DialogDescription", i18n::tr_ref("manage.private_question")),
+                        t_or("#AppProperties_Privacy_MarkAppPrivate", i18n::tr_ref("manage.mark_as_private")),
+                        Box::new(move |_| set()),
+                    );
+                } else {
+                    set();
+                }
             }
+            // Never offered (`removable_license: false`): a licence cannot be brought back.
+            MAct::RemoveLicense => close(self),
             MAct::RemoveShortcut => {
                 close(self);
                 let name = self.games()[gi].name.clone();

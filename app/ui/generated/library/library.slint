@@ -120,7 +120,7 @@ export component GLibMenu inherits Rectangle {
                 Text { x: 21px; width: parent.width - 57px; height: parent.height; text: lbl; font-family: GStyle.loc-font;
                        color: (kind != 0 || f) ? #ffffff : #b8bcbf; font-size: 24px; font-weight: (root.current == i || kind != 0) ? 700 : 400; vertical-alignment: center; overflow: elide; opacity: dis ? 0.5 : 1; }
                 if arrow: Text { x: parent.width - 45px; height: parent.height; text: ">"; color: #b8bcbf; font-size: 24px; vertical-alignment: center; }
-                if root.current == i: Rectangle { x: parent.width - 39px; y: (parent.height - self.height) / 2; width: 15px; height: 15px; border-radius: 7.5px; background: #1a9fff; }
+                if root.current == i || Math.mod(Math.floor(fl / 32), 2) == 1: Rectangle { x: parent.width - 39px; y: (parent.height - self.height) / 2; width: 15px; height: 15px; border-radius: 7.5px; background: #1a9fff; }
                 TouchArea { clicked => { root.activated(i); } }
             }
         }

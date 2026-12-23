@@ -155,6 +155,10 @@ fn scan(root: &Path, dir: &Path, hits: &mut BTreeMap<String, Vec<usize>>) {
             if relative == Path::new("locales/ru.json") {
                 continue;
             }
+            // Every language's own name for itself: the same in all catalogs, so there is nothing to translate.
+            if relative == Path::new("app/src/steam_languages.json") {
+                continue;
+            }
             let extension = path.extension().and_then(|name| name.to_str());
             let product_data = matches!(
                 relative.iter().next().and_then(|part| part.to_str()),

@@ -63,7 +63,7 @@ impl Default for State {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ItemAct {
     None,
     /// open the in-library game page
@@ -71,6 +71,15 @@ pub enum ItemAct {
     /// not in the library: open the store page
     Store(u32),
     Discovery,
+    /// friend outside a game (account id): the chat, like the same row in search and Quick Access
+    Friend(u32),
+}
+fn friend_act(acc: u32, gameid: u32) -> ItemAct {
+    match (gameid, acc) {
+        (0, 0) => ItemAct::None,
+        (0, acc) => ItemAct::Friend(acc),
+        (game, _) => ItemAct::Game(game),
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -398,7 +407,7 @@ impl App {
                             shown_online = true;
                         }
                         let gi = game_of(self, x.gameid);
-                        v.push(Item { kind: 1, title: x.name.clone(), sub: if in_game { x.game.clone() } else { String::new() }, tag: if in_game { String::new() } else { i18n::tr_ref("home.online_2").into() }, gi, act: if x.gameid != 0 { ItemAct::Game(x.gameid) } else { ItemAct::None } });
+                        v.push(Item { kind: 1, title: x.name.clone(), sub: if in_game { x.game.clone() } else { String::new() }, tag: if in_game { String::new() } else { i18n::tr_ref("home.online_2").into() }, gi, act: friend_act(x.aid, x.gameid) });
                     }
                 }
             }
@@ -511,6 +520,7 @@ impl App {
             ItemAct::Store(id) => self.act(Act::OpenStore(id)),
             // DiscoveryQueue wizard lives in the store; the closest in-shell equivalent is the store front page
             ItemAct::Discovery => self.act(Act::Open(SteamPage::Store)),
+            ItemAct::Friend(acc) => self.act(Act::OpenChat(acc)),
             ItemAct::None => {}
         }
     }
@@ -608,6 +618,12 @@ impl App {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+    #[test]
+    fn a_friend_row_opens_the_game_or_the_chat() {
+        assert_eq!(friend_act(7, 440), ItemAct::Game(440));
+        assert_eq!(friend_act(7, 0), ItemAct::Friend(7), "online, or playing a game outside Steam");
+        assert_eq!(friend_act(0, 0), ItemAct::None);
+    }
     #[test]
     fn lower_content_focus_skips_headings_and_empty_lists() {
         let item = |kind| Item { kind, title: String::new(), sub: String::new(), tag: String::new(), gi: None, act: ItemAct::None };

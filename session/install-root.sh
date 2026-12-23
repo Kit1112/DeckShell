@@ -68,6 +68,8 @@ put "$SELF/deckshell-session.sh" "$VAR/session/deckshell-session.sh" 0755
 put "$SELF/session-log.py"      "$VAR/session/session-log.py"      0755
 GS="$SELF/gsctl.sh"; [ -f "$GS" ] || GS="$ROOT/tools/gamescope/gsctl.sh"
 put "$GS" "$VAR/session/gsctl.sh" 0755
+# ExecStopPost of the UI; without it the UI refuses to own the power button and the session falls back to stock
+put "$SELF/power-recover.sh"     "$VAR/session/power-recover.sh" 0755
 put "$SELF/held-button.py"       "$VAR/session/held-button.py" 0755
 [ -e "$ETC/mode" ] || { [ "$DRY" = 1 ] || { echo stock >"$ETC/mode"; echo "created=$ETC/mode" >>"$MAN"; }; log "wrote $ETC/mode = stock"; }
 

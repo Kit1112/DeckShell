@@ -618,9 +618,9 @@ fn test_report(s: &State) -> String {
 
 fn copy_to_clipboard(text: &str) {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     for (tool, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["-b", "-i"][..])] {
-        let Ok(mut child) = Command::new(tool).args(args).stdin(Stdio::piped())
+        let Ok(mut child) = deck_system::bounded(3, tool).args(args).stdin(Stdio::piped())
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
         if child.stdin.take().is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok()) {
             let _ = child.wait();

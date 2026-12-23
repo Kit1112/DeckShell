@@ -40,8 +40,8 @@ export component HeroImg inherits Rectangle {
     states [
         on when root.active: {
             opacity: 1; sc: 1.0; shift: 0px;
-            in { animate opacity, sc, shift { duration: Tokens.dur-hero; easing: Tokens.ease-hero; } }
-            out { animate opacity, sc, shift { duration: Tokens.dur-hero; easing: Tokens.ease-hero; } }
+            in { animate opacity { duration: Tokens.dur-hero; easing: Tokens.ease-hero; } animate sc, shift { duration: Shell.reduce-motion ? 0ms : Tokens.dur-hero; easing: Tokens.ease-hero; } }
+            out { animate opacity { duration: Tokens.dur-hero; easing: Tokens.ease-hero; } animate sc, shift { duration: Shell.reduce-motion ? 0ms : Tokens.dur-hero; easing: Tokens.ease-hero; } }
         }
     ]
     Rectangle {

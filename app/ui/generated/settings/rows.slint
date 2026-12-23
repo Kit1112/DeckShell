@@ -26,7 +26,7 @@ export component GPageRows inherits Rectangle {
         accessible-checkable: (r.kind == 2 || r.kind == 3) && self.available;
         accessible-checked: r.on == 1;
         // 1: label + description
-        if r.kind == 1: Text { x: 0px; y: 0px; width: parent.width - 120px; text: r.label; color: #dcdedf; font-size: 19.2px; font-weight: 400; overflow: elide; }
+        if r.kind == 1: Text { x: 0px; y: 0px; width: parent.width - 120px; height: r.desc == "" ? max(26px, parent.height) : 26px; vertical-alignment: top; wrap: r.desc == "" ? word-wrap : no-wrap; text: r.label; color: #dcdedf; font-size: 19.2px; font-weight: 400; overflow: elide; }
         if r.kind == 1 && r.desc != "": Text { x: 0px; y: 27px; width: parent.width - 150px; height: max(0px, parent.height - 27px); vertical-alignment: top; text: r.desc; color: #8b929a; font-size: 16.8px; wrap: word-wrap; }
         // 2: toggle, 3: checkbox
         if r.kind == 2: Toggle { x: parent.width - self.width; y: (parent.height - self.height) / 2; on: r.on; focused: foc; }

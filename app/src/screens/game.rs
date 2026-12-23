@@ -560,6 +560,8 @@ impl App {
             self.game_badge_fetch(id);
             self.gm.badge_timer.start(TimerMode::Repeated, Duration::from_secs(30), || {
                 crate::with_app(|a| {
+                    // Nobody sees the page behind a running game: no network traffic for it.
+                    if crate::gamescope::focused_game().is_some() { return; }
                     if let Route::App(id) = *a.router.current() {
                         a.game_badge_fetch(id);
                     }

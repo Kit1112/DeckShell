@@ -141,19 +141,21 @@ pub fn card_texts(r: &PRow) -> (String, String) {
     else { (text_wrap::wrapped(&r.lab, LABEL_PX, LABEL_W), text_wrap::wrapped(&r.desc, DESC_PX, LABEL_W)) }
 }
 
-struct Layout { rows: Vec<PRow>, y: f32 }
+/// Cards of the power page; the audio page is laid out with the same ones.
+pub(super) struct Layout { pub(super) rows: Vec<PRow>, y: f32 }
 impl Layout {
+    pub(super) fn new() -> Layout { Layout { rows: vec![], y: FIRST_Y } }
     fn push(&mut self, mut r: PRow) {
         // the renderer multiplies by SC again (the power page skips the legacy reflow)
         r.x /= SC; r.y /= SC; r.w /= SC; r.h /= SC;
         self.rows.push(r);
     }
-    fn header(&mut self, title: String) {
+    pub(super) fn header(&mut self, title: String) {
         self.push(PRow { k: 31, lab: title, x: CARD_X, y: self.y, w: CARD_W, h: 28., ..Default::default() });
         self.y += 40.;
     }
     /// Stock toggle card: label (+ description) on the left, switch on the right; focusable as a whole.
-    fn toggle(&mut self, tok: &str, title: String, desc: String) {
+    pub(super) fn toggle(&mut self, tok: &str, title: String, desc: String) {
         let (l, d) = (wrap_lines(&title, LABEL_PX, LABEL_W), wrap_lines(&desc, DESC_PX, LABEL_W));
         let h = CARD_MIN_H.max(2. * CARD_PAD + LABEL_LINE * l as f32 + if d > 0 { DESC_GAP + DESC_LINE * d as f32 } else { 0. });
         self.push(PRow { k: 29, tok: format!("power-tg:{tok}"), lab: title, desc, full: l.to_string(), x: CARD_X, y: self.y, w: CARD_W, h, f: true,
@@ -161,13 +163,28 @@ impl Layout {
         self.y += h + CARD_GAP;
     }
     /// Stock drop-down card: label on the left, 375x60 button with the current value on the right.
-    fn dropdown(&mut self, tok: &str, title: String, current: String) {
+    pub(super) fn dropdown(&mut self, tok: &str, title: String, current: String) {
         let l = wrap_lines(&title, LABEL_PX, DD_LABEL_W);
         self.push(PRow { k: 30, tok: format!("power-dd:{tok}"), lab: title, desc: current, full: l.to_string(), x: CARD_X, y: self.y, w: CARD_W, h: 96., f: true,
             role: "combobox".into(), pad: "A,FOCUS,touch,mouse".into(), ..Default::default() });
         self.y += 96. + CARD_GAP;
     }
-    fn gap(&mut self) { self.y += 40.; }
+    pub(super) fn slider(&mut self, tok: &str, title: String, value: String) {
+        self.push(PRow { k: 27, tok: tok.into(), lab: title, desc: value, x: CARD_X, y: self.y, w: CARD_W, h: 78., f: true,
+            role: "slider".into(), pad: "A,FOCUS,DPAD,touch,mouse".into(), ..Default::default() });
+        self.y += 78. + CARD_GAP;
+    }
+    pub(super) fn button(&mut self, tok: &str, title: String) {
+        self.push(PRow { k: 4, tok: tok.into(), lab: title, x: CARD_X, y: self.y, w: 375., h: 56., f: true,
+            role: "push-button".into(), pad: "A,FOCUS,touch,mouse".into(), ..Default::default() });
+        self.y += 56. + CARD_GAP;
+    }
+    /// A line of text in place of cards.
+    pub(super) fn note(&mut self, text: String) {
+        self.push(PRow { k: 1, lab: text, x: CARD_X, y: self.y, w: CARD_W, h: 48., ..Default::default() });
+        self.y += 48.;
+    }
+    pub(super) fn gap(&mut self) { self.y += 40.; }
 }
 
 /// What the running device offers, read from the snapshot. A missing snapshot (no bridge) keeps the Deck defaults.
@@ -200,7 +217,7 @@ pub fn rows_for(s: &Value) -> Vec<PRow> {
 }
 
 fn rows_for_locale(s: &Value, locale: &Locale) -> Vec<PRow> {
-    let mut l = Layout { rows: vec![], y: FIRST_Y };
+    let mut l = Layout::new();
     let battery = has_battery(s);
     if battery {
         l.header(label(locale, "Settings_Power_Battery_Title"));
@@ -210,9 +227,7 @@ fn rows_for_locale(s: &Value, locale: &Locale) -> Vec<PRow> {
             if slider_visible(s) {
                 let limit = s["c"]["steamos_charge_limit"].as_i64();
                 l.y += 2.; // stock: the slider card sits 11 px below the switch
-                l.push(PRow { k: 27, tok: "power-slider".into(), lab: label(locale, "Settings_Battery_ChargeLimitValue"), desc: limit.map(|v| format!("{v}%")).unwrap_or_else(|| "—".into()),
-                    x: CARD_X, y: l.y, w: CARD_W, h: 78., f: true, role: "slider".into(), pad: "A,FOCUS,DPAD,touch,mouse".into(), ..Default::default() });
-                l.y += 78. + CARD_GAP;
+                l.slider("power-slider", label(locale, "Settings_Battery_ChargeLimitValue"), limit.map(|v| format!("{v}%")).unwrap_or_else(|| "—".into()));
             }
         }
         l.gap();
@@ -365,16 +380,40 @@ impl App {
         let (min, max, _) = limit_range(&self.se.snapshot);
         let cur = self.se.snapshot["c"]["steamos_charge_limit"].as_i64().unwrap_or(max);
         let next = (cur + if a == Action::Right { 1 } else { -1 }).clamp(min, max);
-        if next != cur {
-            self.se.snapshot["c"]["steamos_charge_limit"] = json!(next);
-            PENDING_LIMIT.with(|p| p.set(Some(next)));
-            let gen = LIMIT_GEN.with(|g| { g.set(g.get() + 1); g.get() });
-            slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
-                crate::with_app(|a| if LIMIT_GEN.with(|g| g.get()) == gen { a.power_flush() });
-            });
-            self.push_settings();
-        }
+        if next != cur { self.power_limit_changed(next); }
         true
+    }
+
+    /// The stock popup beside a drop-down card.
+    pub(super) fn open_card_menu(&mut self, r: &PRow, values: Vec<(String, Value)>, selected: usize) {
+        self.header_clear();
+        let start = self.se.rows.len();
+        for (i, (label, _)) in values.iter().enumerate() {
+            self.se.rows.push(PRow { k: 26, lab: label.clone(), tok: format!("recording-option:{i}"), f: true, pad: "A,touch,mouse".into(), ..Default::default() });
+        }
+        // stock list ends with «Отмена» after a separator; its index is past the values, so choosing it only closes the list
+        self.se.rows.push(PRow { k: 26, lab: label(i18n::current(), "Settings_Cancel"), tok: format!("recording-option:{}", values.len()), f: true, pad: "A,touch,mouse".into(), ..Default::default() });
+        self.se.power_menu_y = (r.y + r.h / 2. - self.se.vy) * SC;
+        self.se.recording_menu = Some((r.tok.clone(), values));
+        self.se.cf = Some(start + selected);
+        self.push_settings();
+    }
+
+    /// Click on the track of a slider card, 0..1 of its range.
+    pub(super) fn power_slider_to(&mut self, r: &PRow, at: f32) {
+        if r.tok != "power-slider" || available_on(r, &self.se.snapshot) < 0 { return; }
+        let (min, max, _) = limit_range(&self.se.snapshot);
+        self.power_limit_changed(min + ((max - min) as f32 * at.clamp(0., 1.)).round() as i64);
+    }
+
+    fn power_limit_changed(&mut self, next: i64) {
+        self.se.snapshot["c"]["steamos_charge_limit"] = json!(next);
+        PENDING_LIMIT.with(|p| p.set(Some(next)));
+        let gen = LIMIT_GEN.with(|g| { g.set(g.get() + 1); g.get() });
+        slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+            crate::with_app(|a| if LIMIT_GEN.with(|g| g.get()) == gen { a.power_flush() });
+        });
+        self.push_settings();
     }
 
     /// A / click on a power row. Returns true when handled here.
@@ -396,19 +435,9 @@ impl App {
                 self.toast(&i18n::tr("power.toast.read_failed"));
                 return true;
             };
-            self.header_clear();
             let current = value(&self.se.snapshot, key).as_f64().map(|c| c.round() as i64);
             let selected = values.iter().position(|(_, v)| v.as_i64() == current).unwrap_or(0);
-            let start = self.se.rows.len();
-            for (i, (label, _)) in values.iter().enumerate() {
-                self.se.rows.push(PRow { k: 26, lab: label.clone(), tok: format!("recording-option:{i}"), f: true, pad: "A,touch,mouse".into(), ..Default::default() });
-            }
-            // stock list ends with «Отмена» after a separator; its index is past the values, so choosing it only closes the list
-            self.se.rows.push(PRow { k: 26, lab: label(i18n::current(), "Settings_Cancel"), tok: format!("recording-option:{}", values.len()), f: true, pad: "A,touch,mouse".into(), ..Default::default() });
-            self.se.power_menu_y = (r.y + r.h / 2. - self.se.vy) * SC;
-            self.se.recording_menu = Some((r.tok.clone(), values));
-            self.se.cf = Some(start + selected);
-            self.push_settings();
+            self.open_card_menu(r, values, selected);
             return true;
         }
         if let Some(key) = toggle_key(&r.tok) {

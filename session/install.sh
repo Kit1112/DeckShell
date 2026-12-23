@@ -6,7 +6,7 @@
 #
 # Prereq: tools/gamescope/install-package.sh already put bin/deckshell + bin/deckshell-run in
 #   ~/.local/share/deckshell/.  Files written:
-#   ~/.local/share/deckshell/session/{deckshell-session.sh,gsctl.sh,held-button.py}
+#   ~/.local/share/deckshell/session/{deckshell-session.sh,session-log.py,power-recover.sh,gsctl.sh,held-button.py}
 #   ~/.config/systemd/user/steam-launcher.service.d/deckshell.conf   (the only hook)
 #   ~/.config/deckshell/mode  (= stock: install changes NOTHING until you write "hybrid")
 # The unit is NOT restarted; the hook takes effect at the next gaming-mode start.
@@ -25,10 +25,11 @@ run() { if [ "$DRY" = 1 ]; then echo "[dry-run] $*"; else "$@"; fi; }
 [ -e "$MANIFEST" ] && echo "reinstalling over existing install"
 
 run mkdir -p "$DEST" "$DROPDIR" "$CONF/deckshell"
-[ "$SELF" = "$DEST" ] || run install -m 0755 "$SELF/deckshell-session.sh" "$DEST/deckshell-session.sh"
+if [ "$SELF" != "$DEST" ]; then
+    for f in deckshell-session.sh session-log.py power-recover.sh held-button.py; do run install -m 0755 "$SELF/$f" "$DEST/$f"; done
+fi
 GS="$SELF/gsctl.sh"; [ -f "$GS" ] || GS="$ROOT/tools/gamescope/gsctl.sh"
 [ "$GS" -ef "$DEST/gsctl.sh" ] || run install -m 0755 "$GS" "$DEST/gsctl.sh"
-[ "$SELF" = "$DEST" ] || run install -m 0755 "$SELF/held-button.py" "$DEST/held-button.py"
 # explicit opt-in: a leftover marker from rollback.sh / the watchdog would silently keep stock
 [ -e "$CONF/deckshell/disable" ] && { run rm -f "$CONF/deckshell/disable"; echo "removed old $CONF/deckshell/disable"; }
 [ -e "$CONF/deckshell/mode" ] || { [ "$DRY" = 1 ] || echo stock >"$CONF/deckshell/mode"; }

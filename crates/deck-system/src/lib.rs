@@ -34,15 +34,32 @@ fn which(cmd: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(cmd)).find(|p| p.is_file())
 }
 
+/// Longest a read / a write of system state may take. A hung daemon (PipeWire, NetworkManager, BlueZ) must cost one failed
+/// call, not a worker thread that never comes back and a control that stays dead until the next boot.
+const READ_LIMIT_S: u32 = 10;
+const WRITE_LIMIT_S: u32 = 35; // BlueZ pairing may use the whole 25 s of a D-Bus call
+
+/// `prog`, killed after `secs` seconds (coreutils `timeout`; the call then fails like any other).
+/// Not for actions that may span a suspend: `timeout` counts wall-clock time.
+pub fn bounded(secs: u32, prog: &str) -> Command {
+    let mut c = Command::new("timeout");
+    c.args(["-k", "1", &secs.to_string(), prog]);
+    c
+}
+
 /// Run a command (C locale), return stdout on success.
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).env("LC_ALL", "C").env("LANG", "C")
+    let out = bounded(READ_LIMIT_S, cmd).args(args).env("LC_ALL", "C").env("LANG", "C")
         .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     if out.status.success() { Some(String::from_utf8_lossy(&out.stdout).into_owned()) } else { None }
 }
-fn run_ok(cmd: &str, args: &[&str]) -> Result<()> {
+fn run_ok(cmd: &str, args: &[&str]) -> Result<()> { run_status(bounded(WRITE_LIMIT_S, cmd), cmd, args) }
+/// Without a time limit: power and session actions. A limit that expires during a suspend would report a failure on
+/// resume, and the fallback would suspend the device again.
+fn run_ok_unbounded(cmd: &str, args: &[&str]) -> Result<()> { run_status(Command::new(cmd), cmd, args) }
+fn run_status(mut command: Command, cmd: &str, args: &[&str]) -> Result<()> {
     if guard::deny(&format!("{cmd} {}", args.join(" "))) { return Ok(()); }
-    let st = Command::new(cmd).args(args).env("LC_ALL", "C")
+    let st = command.args(args).env("LC_ALL", "C")
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
     if st.success() { Ok(()) } else { Err(failed(format!("{cmd} {} failed: {st}", args.join(" ")))) }
 }
@@ -451,22 +468,37 @@ pub fn battery_charge_limit() -> Option<u32> { som_u32("BatteryChargeLimit1", "M
 
 const LOGIN1: &str = "org.freedesktop.login1";
 fn logind(method: &str) -> Result<()> {
-    busctl_ok(Bus::System, &["call", LOGIN1, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", method, "b", "false"])
+    run_ok_unbounded("busctl", &["--system", "--no-pager", "call", LOGIN1, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", method, "b", "false"])
 }
 fn power_action(method: &str, systemctl: &str) -> Result<()> {
-    logind(method).or_else(|_| run_ok("systemctl", &[systemctl]))
+    logind(method).or_else(|_| run_ok_unbounded("systemctl", &[systemctl]))
 }
 pub fn suspend() -> Result<()> { power_action("Suspend", "suspend") }
 pub fn reboot() -> Result<()> { power_action("Reboot", "reboot") }
 pub fn poweroff() -> Result<()> { power_action("PowerOff", "poweroff") }
 pub fn switch_to_desktop() -> Result<()> {
-    if have("steamos-session-select") { return run_ok("steamos-session-select", &["plasma"]); }
+    if have("steamos-session-select") { return run_ok_unbounded("steamos-session-select", &["plasma"]); }
     som_call("SessionManagement1", "SwitchToDesktopMode")
+}
+
+/// Capture gain of the default source, 0.0 and up (1.0 = 100 %).
+pub fn mic_volume() -> Option<f32> {
+    run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])?.split_whitespace().nth(1)?.parse().ok()
+}
+pub fn set_mic_volume(v: f32) -> Result<()> {
+    run_ok("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{v:.2}")])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_hung_program_is_killed_at_the_limit() {
+        let t = std::time::Instant::now();
+        assert!(!bounded(1, "sleep").arg("30").status().unwrap().success());
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(bounded(5, "echo").arg("ok").output().unwrap().stdout, b"ok\n");
+    }
     #[test]
     fn parse_busctl() {
         assert_eq!(split_type("u 15"), Some(("u", "15")));

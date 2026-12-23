@@ -157,7 +157,7 @@ pub fn open(a: &mut App, id: u32) {
     a.header_clear();
     let generation = begin_read(&mut a.install);
     std::thread::spawn(move || {
-        let report = if (std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active()) {
+        let report = if std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active() {
             DeckCompatibility::default()
         } else {
             crate::actions::bridge().and_then(|b| b.install_deck_compatibility(id).ok()).unwrap_or_default()
@@ -196,7 +196,7 @@ fn finish_compatibility(a: &mut App, generation: u64, id: u32, report: DeckCompa
 fn open_developer_post(a: &mut App) {
     let View::Compatibility(report) = &a.install.wizard.view else { return; };
     let Some(url) = &report.blog_url else { return; };
-    if (std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active()) { return; }
+    if std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active() { return; }
     match steam_control::open_url(&format!("steam://openurl/{url}")) {
         Ok(()) => { cancel(a); sync(a); }
         Err(_) => a.toast(i18n::tr_ref("install.it_was_not_possible_to_open_the")),
@@ -210,7 +210,7 @@ fn preflight(a: &mut App, id: u32) {
     a.install.wizard.view = View::Waiting;
     std::thread::spawn(move || {
         let result = (|| {
-            if (std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active()) { return Err(i18n::tr_ref("install.dryrun_installation_disabled").to_string()); }
+            if std::env::var_os("DECKSHELL_DRYRUN").is_some() || deck_system::guard::active() { return Err(i18n::tr_ref("install.dryrun_installation_disabled").to_string()); }
             let b = crate::actions::bridge().ok_or(i18n::tr_ref("install.steam_bridge_is_not_available"))?;
             let data = b.install_preflight(id).map_err(|e| e.to_string())?;
             let eulas = data.eulas.iter().map(|e| b.load_eula_content(&e.url)

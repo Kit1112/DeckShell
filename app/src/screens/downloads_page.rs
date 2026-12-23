@@ -7,7 +7,7 @@
 use steam_assets::i18n;
 use steam_bridge::{DownloadItem, DownloadOverview, DownloadSettings, Downloads, HistorySample};
 
-use super::downloads_menu::{find, item_actions, item_name, percent_of, primary, sections, speed, state_text, status, ItemAction, Op, Section, Status, Txt};
+use super::downloads_menu::{item_actions, item_name, percent_of, primary, sections, speed, state_text, status, ItemAction, Op, Section, Status, Txt};
 
 /// Стадия `k_EAppUpdateProgress_Download` в `progress[]` (library.js, модуль 94601). Остальные стадии (проверка, выделение места,
 /// распаковка, копирование, коммит) — дисковые и в размер загрузки не входят.
@@ -436,10 +436,6 @@ pub fn order(p: &Page) -> Vec<u32> {
 /// Элемент для действий (контекстное меню страницы): все стоковые действия карточки.
 pub fn actions(d: &Downloads, appid: u32, s: Option<&DownloadSettings>) -> Vec<ItemAction> {
     item_actions(d, appid, s.and_then(|s| s.throttle_rate))
-}
-
-pub fn section_of(d: &Downloads, appid: u32) -> Option<Section> {
-    find(d, appid).map(|x| x.0)
 }
 
 #[cfg(test)]

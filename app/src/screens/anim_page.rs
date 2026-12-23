@@ -1086,18 +1086,19 @@ fn activate(a: &mut App, k: Key) {
             }
         }
         Key::ImportFiles => {
-            let r = anim::with_config(|c, _| c.import_files(&repo::free_space));
-            anim::page_commit();
-            let msg = if r.no_space {
-                i18n::tr_args("anim_page.not_enough_space_copied", &[("copied", &(r.copied).to_string())])
-            } else if r.copied == 0 && r.failed == 0 {
-                if r.present > 0 { i18n::tr_ref("anim_page.all_animation_changer_files_are_already_in").to_string() } else { i18n::tr_ref("anim_page.animation_changer_files_not_found").to_string() }
-            } else {
-                i18n::tr_args("anim_page.copied", &[("copied", &(animation_count(r.copied)).to_string()), ("bytes", &(repo::size_label(r.bytes)).to_string()), ("new", &(if r.failed > 0 { i18n::tr_args("anim_page.errors", &[("count", &r.failed.to_string())]) } else { String::new() }).to_string())])
-            };
-            a.toast(&msg);
-            refresh_storage();
-            rebuild(a);
+            static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let job = anim::with_config(|c, _| c.import_job());
+            // hundreds of MB: on the UI thread this looked like a hang and the session was restarted in the middle of it
+            std::thread::spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.copy(&repo::free_space)));
+                RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(r) = r {
+                    super::defer(move |a| import_done(a, r));
+                }
+            });
         }
         Key::ImportSettings => {
             let ok = anim::with_config(|c, now| {
@@ -2281,6 +2282,25 @@ pub fn leave() {
 }
 
 // ---------------------------------------------------------------- storage numbers
+
+fn import_done(a: &mut App, r: anim::config::ImportReport) {
+    anim::with_config(|c, _| c.adopt_imported());
+    anim::page_commit();
+    let msg = if r.no_space {
+        i18n::tr_args("anim_page.not_enough_space_copied", &[("copied", &r.copied.to_string())])
+    } else if r.copied == 0 && r.failed == 0 {
+        if r.present > 0 { i18n::tr_ref("anim_page.all_animation_changer_files_are_already_in").to_string() } else { i18n::tr_ref("anim_page.animation_changer_files_not_found").to_string() }
+    } else {
+        let errors = if r.failed > 0 { i18n::tr_args("anim_page.errors", &[("count", &r.failed.to_string())]) } else { String::new() };
+        i18n::tr_args("anim_page.copied", &[("copied", &animation_count(r.copied)), ("bytes", &repo::size_label(r.bytes)), ("new", &errors)])
+    };
+    a.toast(&msg);
+    // the page may have been left meanwhile
+    if with(|s| s.tab.is_some()) {
+        refresh_storage();
+        rebuild(a);
+    }
+}
 
 fn refresh_storage() {
     let (own, plugin, frames, budget, repo_dir) = anim::with_config(|c, _| (c.dirs.own.join("downloads"), c.dirs.plugin_data.join("downloads"), c.dirs.cache.clone(), c.x.cache_budget_mb << 20, c.dirs.repo.clone()));

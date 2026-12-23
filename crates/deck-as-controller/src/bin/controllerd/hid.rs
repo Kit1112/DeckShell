@@ -157,7 +157,7 @@ impl Socket {
             )
         }) {
             Ok(fd) => fd,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted) => return Ok(None),
             Err(e) => return Err(e),
         };
         address.address.reverse();

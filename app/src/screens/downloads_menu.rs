@@ -689,7 +689,7 @@ pub fn choice_rows(setting: Setting, s: Option<&DownloadSettings>) -> Vec<Row> {
     rows
 }
 
-/// Тесты: записи в Steam, которые в проверочном режиме не отправляются.
+// Тесты: записи в Steam, которые в проверочном режиме не отправляются.
 #[cfg(test)]
 thread_local! { pub(crate) static WRITES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) }; }
 thread_local! { static CUSTOM: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }

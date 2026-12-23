@@ -204,18 +204,31 @@ fn files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// The new files must be on the disk before the old names point to them: a power-off right after the rename could otherwise
+/// leave an empty program.
+fn flush(root: &Path, list: &[PathBuf]) -> std::io::Result<()> {
+    for file in list { fs::File::open(root.join(file))?.sync_all()?; }
+    Ok(())
+}
+
 /// Replace the package files by rename, so a running program or script keeps the file it has open. The previous files stay
 /// in `backup`; if any step fails they are put back.
 fn swap(new: &Path, root: &Path, backup: &Path) -> std::io::Result<()> {
     let list = files(new)?;
-    let _ = fs::remove_dir_all(backup);
-    for file in &list {
-        let old = root.join(file);
-        if old.is_file() {
-            fs::create_dir_all(backup.join(file).parent().unwrap_or(backup))?;
-            fs::copy(&old, backup.join(file))?;
+    flush(new, &list)?;
+    // the earlier backup goes only when the new one is complete (a full disk must not cost both)
+    let fresh = backup.with_extension("new");
+    let _ = fs::remove_dir_all(&fresh);
+    let save = || -> std::io::Result<()> {
+        for file in list.iter().filter(|f| root.join(f).is_file()) {
+            fs::create_dir_all(fresh.join(file).parent().unwrap_or(&fresh))?;
+            fs::copy(root.join(file), fresh.join(file))?;
         }
-    }
+        flush(&fresh, &files(&fresh).unwrap_or_default())
+    };
+    save().inspect_err(|_| { let _ = fs::remove_dir_all(&fresh); })?;
+    let _ = fs::remove_dir_all(backup);
+    if fresh.exists() { fs::rename(&fresh, backup)?; }
     let put = || -> std::io::Result<()> {
         for file in &list {
             if let Some(dir) = root.join(file).parent() { fs::create_dir_all(dir)?; }
@@ -225,7 +238,9 @@ fn swap(new: &Path, root: &Path, backup: &Path) -> std::io::Result<()> {
     };
     put().inspect_err(|_| {
         for file in &list {
-            if backup.join(file).is_file() { let _ = fs::rename(backup.join(file), root.join(file)); }
+            // a copy next to the target, then a rename: the backup itself stays
+            let back = new.join("restore");
+            if backup.join(file).is_file() && fs::copy(backup.join(file), &back).is_ok() { let _ = fs::rename(&back, root.join(file)); }
         }
     })
 }
@@ -286,6 +301,8 @@ mod tests {
         tree(&new, says);
         tree(&old, "0.2.0");
         fs::write(old.join("bin/ffmpeg"), "mine").unwrap();
+        fs::create_dir_all(old.join("before-update")).unwrap();
+        fs::write(old.join("before-update/VERSION"), "0.1.0").unwrap();
         let archive = t.path().join("p.tgz");
         assert!(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&new).args(["bin", "session", "VERSION"]).status().unwrap().success());
         let bytes = fs::read(archive).unwrap();
@@ -309,7 +326,7 @@ mod tests {
         let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
         assert!(read("bin/deckshell").contains("9.0.0") && read("before-update/bin/deckshell").contains("0.2.0"));
         assert_eq!((read("VERSION").as_str(), read("bin/ffmpeg").as_str()), ("9.0.0", "mine"));
-        assert!(!root.join(".update").exists());
+        assert!(!root.join(".update").exists() && !root.join("before-update.new").exists());
         assert_eq!(seen.lock().unwrap().last(), Some(&Phase::Installing("v9.0.0".into())));
     }
 
@@ -320,8 +337,23 @@ mod tests {
             let root = t.path().join("root");
             assert_eq!(update(&base, "v9.0.0", &root, &|_| ()), Err(why));
             assert!(fs::read_to_string(root.join("bin/deckshell")).unwrap().contains("0.2.0"));
-            assert!(!root.join("before-update").exists() && !root.join(".update").exists());
+            assert_eq!(fs::read_to_string(root.join("before-update/VERSION")).unwrap(), "0.1.0", "the earlier backup stays");
+            assert!(!root.join(".update").exists());
         }
+    }
+
+    #[test]
+    fn a_failed_swap_puts_the_old_files_back() {
+        let t = tempfile::tempdir().unwrap();
+        let (new, root) = (t.path().join("new"), t.path().join("root"));
+        tree(&new, "9.0.0");
+        tree(&root, "0.2.0");
+        // VERSION and bin/deckshell are replaced first; a directory in the way of the last file stops the update
+        fs::remove_file(root.join("session/deckshell-session.sh")).unwrap();
+        fs::create_dir_all(root.join("session/deckshell-session.sh/x")).unwrap();
+        assert!(swap(&new, &root, &root.join("before-update")).is_err());
+        assert_eq!(fs::read_to_string(root.join("VERSION")).unwrap(), "0.2.0");
+        assert!(fs::read_to_string(root.join("bin/deckshell")).unwrap().contains("0.2.0"));
     }
 
     /// The real thing against the latest published release, into a temporary folder: run by hand after a release.

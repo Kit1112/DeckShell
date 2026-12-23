@@ -254,8 +254,11 @@ impl App {
         };
         match kind {
             Kind::Brightness => self.qm.st.brightness = Some(v),
-            Kind::Volume => self.qm.st.volume = Some((v, muted)),
+            Kind::Volume => {
+                self.qm.st.volume = Some((v, muted));
+            }
         }
+        self.card_level_changed(kind == Kind::Volume, v);
         crate::diag::log("level.change", serde_json::json!({"kind": kind.name(), "value": v, "source": source}));
         self.level_show(kind, v);
         if self.qm.open {

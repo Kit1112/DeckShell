@@ -167,6 +167,30 @@ fn page_actions_write_the_stock_calls_and_never_mirror_state() {
 }
 
 #[test]
+fn another_device_gets_its_own_commands_and_leaves_with_the_page() {
+    let (d, s) = fixture();
+    let (_ui, mut a) = open_page(Some(d.clone()), Some(s));
+    let list = devices(&serde_json::json!([{"id": "77", "name": "Desk"}, {"id": "0", "name": "x"}, {"name": "y"}]));
+    assert_eq!(list, vec![Device { id: "77".into(), name: "Desk".into() }]);
+    a.dl_devices_show(list.clone());
+    let menu = a.lb.menu.as_mut().unwrap();
+    assert_eq!((menu.items.len(), menu.focus), (3, 0));
+    menu.focus = 1;
+    a.handle(Action::A);
+    assert_eq!(a.dl.device.as_ref(), Some(&list[0]));
+    assert!(a.dl_shown().is_none(), "this device's downloads are not shown under another name");
+    let mut other = d.clone();
+    other.items.retain(|i| i.appid != 200);
+    a.dl_device_read_done(&list[0], Some(other));
+    assert!(a.dl.lines.iter().any(|l| l.appid == 300) && !a.dl.lines.iter().any(|l| l.appid == 200 || l.header == Some(HeaderAct::AutoUpdates)));
+    a.dl_run(Op::EnableAll(false));
+    assert_eq!(writes(), vec![r#"(SteamClient.Downloads.EnableAllDownloads(false,"77"),true)"#]);
+    assert_eq!(a.live.downloads.as_ref(), Some(&d));
+    a.dl_device_read_done(&list[0], None);
+    assert!(a.dl.device.is_none() && a.dl.lines.iter().any(|l| l.appid == 200), "a device that is gone gives the page back");
+}
+
+#[test]
 fn unknown_pause_state_sends_nothing() {
     let (mut d, s) = fixture();
     d.overview.paused = None;

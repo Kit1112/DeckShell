@@ -644,7 +644,7 @@ impl App {
 fn clipboard_text() -> Option<String> {
     [("wl-paste", &["-n"][..]), ("xclip", &["-o", "-selection", "clipboard"][..]), ("xsel", &["-b", "-o"][..])]
         .iter()
-        .find_map(|(c, a)| std::process::Command::new(c).args(*a).output().ok().filter(|o| o.status.success()))
+        .find_map(|(c, a)| deck_system::bounded(3, c).args(*a).output().ok().filter(|o| o.status.success()))
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
 }
 

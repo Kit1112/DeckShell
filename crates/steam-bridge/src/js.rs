@@ -5,13 +5,14 @@
 /// All apps as arrays:
 /// [appid, display_name, sort_as, installed, size_on_disk(string), minutes_forever, minutes_2weeks,
 ///  rt_last_time_played, app_type, display_status, status_percentage, is_shortcut, gameid(string),
-///  visible_in_game_list, steam_hw_compat_category_packed, review_percentage, rt_steam_release_date, rt_recent_activity_time]
+///  visible_in_game_list, steam_hw_compat_category_packed, review_percentage, rt_steam_release_date, rt_recent_activity_time,
+///  bit mask of the library filter options the app matches (`model::APP_FEATURES` order; rules of Steam's own app filter)]
 ///
 /// Union of `allAppsCollection` and the stock `all-games` collection (the All Games tab). The stock list holds the
 /// family-shared (not owned, not installed) games and some installed games (e.g. Balatro 2379780) that
 /// `allAppsCollection` omits; the stock collection has no tools, servers or SDKs, so only games are added. It is
 /// read only when present, so a failing read leaves the list as before.
-pub const APPS: &str = r#"(()=>{const m=new Map();let g=[];try{g=collectionStore.GetCollection('all-games').allApps}catch(e){}for(const o of [...collectionStore.allAppsCollection.allApps,...g]){if(!m.has(o.appid))m.set(o.appid,o)}return [...m.values()].map(o=>{const l=o.local_per_client_data||{};return [o.appid,o.display_name,o.sort_as,o.installed?1:0,String(o.size_on_disk||0),o.minutes_playtime_forever||0,o.minutes_playtime_last_two_weeks||0,o.rt_last_time_played||0,o.app_type,l.display_status||0,l.status_percentage||0,o.BIsShortcut()?1:0,String(o.GetGameID()),o.visible_in_game_list===false?0:1,o.steam_hw_compat_category_packed||0,o.review_percentage_with_bombs||0,o.rt_steam_release_date||0,o.rt_recent_activity_time||0]})})()"#;
+pub const APPS: &str = r#"(()=>{const F=o=>{try{const c=(...n)=>n.some(x=>o.BHasStoreCategory(x)),t=n=>o.BHasStoreTag(n),x=o.xbox_controller_support;return [x===2||c(28),x===1||x===2||c(28,18),c(2),c(1,36,37,27,20,24),c(9,38,39),c(29),c(30),c(22),c(44),t(19),t(21),t(597),t(492),t(128),t(699),t(122),t(599),t(701),t(9)].reduce((a,b,i)=>b?a|1<<i:a,0)}catch(e){return 0}};const m=new Map();let g=[];try{g=collectionStore.GetCollection('all-games').allApps}catch(e){}for(const o of [...collectionStore.allAppsCollection.allApps,...g]){if(!m.has(o.appid))m.set(o.appid,o)}return [...m.values()].map(o=>{const l=o.local_per_client_data||{};return [o.appid,o.display_name,o.sort_as,o.installed?1:0,String(o.size_on_disk||0),o.minutes_playtime_forever||0,o.minutes_playtime_last_two_weeks||0,o.rt_last_time_played||0,o.app_type,l.display_status||0,l.status_percentage||0,o.BIsShortcut()?1:0,String(o.GetGameID()),o.visible_in_game_list===false?0:1,o.steam_hw_compat_category_packed||0,o.review_percentage_with_bombs||0,o.rt_steam_release_date||0,o.rt_recent_activity_time||0,F(o)]})})()"#;
 
 #[cfg(test)]
 mod apps_js_tests {
@@ -45,6 +46,23 @@ pub const RECENT: &str = r#"collectionStore.allRecentAppsCollection.allApps.map(
 /// update_result,update_error,auto_update,disabled_by_app,dl_bytes,dl_total,types:[[type,completed]]}]}. dl_* = progress[k_EAppUpdateProgress_Download=2] (stock H()/A()).
 /// Stores: downloadsStore.LocalDownloadOverview, downloadsStore.AllTransfers (items from SteamClient.Downloads.RegisterForDownloadItems).
 pub const DOWNLOADS: &str = r#"(()=>{const o=downloadsStore.LocalDownloadOverview||{};const nn=v=>v===undefined?null:v;const dp=o.progress&&o.progress[2];return {overview:{state:o.update_state,appid:o.update_appid,net:o.update_network_bytes_per_second||0,disc:o.update_disc_bytes_per_second||0,peak:o.update_peak_network_bytes_per_second||0,upload:!!o.update_is_upload,paused:nn(o.paused),throttling_suspended:nn(o.throttling_suspended),lan_peer_hostname:nn(o.lan_peer_hostname),percent:nn(o.overall_percent_complete),eta:nn(o.overall_estimated_time_remaining_sec),dl_bytes:dp?dp.bytes_in_progress:null,dl_total:dp?dp.bytes_total:null,is_shader:!!o.update_is_shader,is_workshop:!!o.update_is_workshop},history:(downloadsStore.DownloadHistory||[]).slice(-150).map(h=>[h.rt_sample_time||0,h.network_bytes_per_second||0,h.disc_bytes_per_second||0,+!!h.is_upload]),items:downloadsStore.AllTransfers.map(t=>{let pct=0,eta=-1,b=0,tot=0,db=null,dt=null;for(const u of t.update_type_info||[]){const d=u.progress&&u.progress[2];if(d){db=(db||0)+(d.bytes_in_progress||0);dt=(dt||0)+(d.bytes_total||0)}if(!u.has_update)continue;pct=Math.max(pct,u.overall_percent_complete||0);if(eta<0)eta=u.overall_estimated_time_remaining_sec}b=db||0;tot=dt||0;let ov=null,det=null;try{ov=appStore.GetAppOverviewByAppID(t.appid)}catch(e){}try{det=appDetailsStore.GetAppDetails(t.appid)}catch(e){}let pc=null;try{pc=ov&&ov.GetPerClientData("local")}catch(e){}return {appid:t.appid,active:!!t.active,paused:!!t.paused,completed:!!t.completed,queue_index:t.queue_index,percent:pct,eta:eta,bytes:b,total:tot,launch_on_completion:!!t.launch_on_completion,name:ov&&ov.display_name||null,deferred_time:t.deferred_time||0,completed_time:t.completed_time||0,update_result:nn(t.update_result),update_error:t.update_error||null,auto_update:det?nn(det.eAutoUpdateValue):null,disabled_by_app:pc?!!pc.update_available_but_disabled_by_app:null,dl_bytes:db,dl_total:dt,types:(t.update_type_info||[]).map((u,k)=>u&&u.has_update?[k,+!!u.completed]:null).filter(x=>x)}})}})()"#;
+
+/// Other devices of the account whose downloads this client can manage (sp.js downloadsStore.RemoteClients): [{id, name}].
+pub const DOWNLOAD_DEVICES: &str = "(downloadsStore.RemoteClients||[]).map(c=>({id:String(c.remote_client_id),name:c.remote_client_name}))";
+/// `DOWNLOADS` of another device; null once it is gone. The stores are read by id, so the device Steam's own page shows is left alone.
+pub fn downloads_of(client: &str) -> String {
+    let id = serde_json::to_string(client).unwrap_or_default();
+    let of = |map: &str| format!("downloadsStore.{map}.get({id})");
+    let read = DOWNLOADS.replace("downloadsStore.LocalDownloadOverview", &of("m_DownloadOverview"))
+        .replace("downloadsStore.DownloadHistory", &of("m_DownloadHistory"))
+        .replace("downloadsStore.AllTransfers", &of("m_DownloadItems"))
+        .replace("GetPerClientData(\"local\")", &format!("GetPerClientData({id})"));
+    format!("(downloadsStore.RemoteClients||[]).some(c=>String(c.remote_client_id)==={id})?{read}:null")
+}
+/// A download command built for this device, sent to another one.
+pub fn for_download_device(command: &str, client: &str) -> String {
+    command.replace(LOCAL_CLIENT, &serde_json::to_string(client).unwrap_or_default())
+}
 
 /// Notifications: NotificationStore (unviewed counter + tray). Each tray group holds notifications[0].
 pub const NOTIFICATIONS: &str = r#"(()=>({unviewed:NotificationStore.m_nUnviewedNotifications||0,items:NotificationStore.m_rgNotificationTray.map(g=>{const n=g.notifications[0]||{};let d='';try{d=JSON.stringify(n.data&&n.data.item||n.data||{}).slice(0,600)}catch(e){}return {id:n.notificationID,type:n.eType,source:n.eSource,is_new:!!n.bNewIndicator,read:!!n.rtMarkedRead,count:g.notifications.length,data:d}})}))()"#;
@@ -293,6 +311,8 @@ pub const FRIEND_PROFILE: &str = r#"(()=>{const f=friendStore.allFriends.find(x=
 pub const NOTIFICATION_DISMISS: &str = r#"(()=>{const g=NotificationStore.m_rgNotificationTray.find(g=>g.notifications[0].notificationID=={NID});if(!g)return false;NotificationStore.RemoveGroupFromTray(g);return true})()"#;
 /// Account page ("Открыть аккаунт"): Navigator.Account() is an in-Steam web route; DeckShell has no web view, so the same page is handed to Steam.
 pub const OPEN_ACCOUNT: &str = r#"(SteamClient.URL.ExecuteSteamURL("steam://openurl/https://store.steampowered.com/account/"),true)"#;
+/// A page of the store site: `{PAGE}` = JSON string of the path.
+pub const OPEN_STORE_PAGE: &str = r#"(SteamClient.URL.ExecuteSteamURL("steam://openurl/https://store.steampowered.com/"+{PAGE}),true)"#;
 /// Store search for the Search page МАГАЗИН tab: `{TERM}` = JSON string.
 pub const OPEN_STORE_SEARCH: &str = r#"(SteamClient.URL.ExecuteSteamURL("steam://openurl/https://store.steampowered.com/search/?term="+encodeURIComponent({TERM})),true)"#;
 

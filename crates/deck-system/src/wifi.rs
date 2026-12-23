@@ -183,7 +183,18 @@ pub fn parse_profiles(out: &str) -> Vec<Profile> {
 
 /// NetworkManager names a profile after the SSID and adds " 1", " 2" for duplicates.
 pub fn profile_for<'a>(profiles: &'a [Profile], ssid: &str) -> Option<&'a Profile> {
-    profiles.iter().find(|p| p.name == ssid).or_else(|| profiles.iter().find(|p| p.name.strip_prefix(ssid).is_some_and(|r| r.starts_with(' ') && r[1..].bytes().all(|b| b.is_ascii_digit()) && r.len() > 1)))
+    candidates(profiles, ssid).next()
+}
+fn candidates<'a>(profiles: &'a [Profile], ssid: &str) -> impl Iterator<Item = &'a Profile> {
+    let numbered = |p: &&Profile| p.name.strip_prefix(ssid).is_some_and(|r| r.starts_with(' ') && r[1..].bytes().all(|b| b.is_ascii_digit()) && r.len() > 1);
+    let exact: Vec<_> = profiles.iter().filter(|p| p.name == ssid).collect();
+    let numbered: Vec<_> = profiles.iter().filter(numbered).collect();
+    exact.into_iter().chain(numbered)
+}
+/// The profile whose stored SSID really is `ssid`. The name alone is not enough before a change: "Cafe 1" can be the
+/// second profile of "Cafe" or a network of its own.
+fn saved_profile<'a>(profiles: &'a [Profile], ssid: &str, ssid_of: impl Fn(&str) -> Option<String>) -> Option<&'a Profile> {
+    candidates(profiles, ssid).find(|p| ssid_of(&p.uuid).map_or(p.name == ssid, |s| s == ssid))
 }
 
 /// `nmcli -t -e yes -f GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show <iface>`.
@@ -246,6 +257,9 @@ pub fn connect_commands(req: &ConnectRequest, iface: &str, existing: Option<&Pro
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut cmds = Vec::new();
     match existing {
+        // "Connect" on a saved network: nothing was typed, so nothing is changed. An empty `wifi-sec.psk` and
+        // `ipv4.method auto` here would erase the stored password and a static address.
+        Some(_) if req.password.is_empty() && req.ip.is_none() && !req.hidden => {}
         Some(p) => cmds.push([s(&["connection", "modify", "uuid"]), vec![p.uuid.clone()], s(&["connection.autoconnect", "yes"]), if req.hidden { s(&["802-11-wireless.hidden", "yes"]) } else { vec![] }, security_args(req), ipv4_args(&req.ip)].concat()),
         None => cmds.push([s(&["connection", "add", "type", "wifi", "ifname"]), vec![iface.to_string()], s(&["con-name"]), vec![req.ssid.clone()], s(&["ssid"]), vec![req.ssid.clone()], if req.hidden { s(&["802-11-wireless.hidden", "yes"]) } else { vec![] }, security_args(req), ipv4_args(&req.ip)].concat()),
     }
@@ -294,16 +308,21 @@ impl Nmcli {
     fn cmd(&self, args: &[&str]) -> Result<String, String> {
         let mutating = args.iter().any(|a| matches!(*a, "on" | "off" | "disconnect" | "delete" | "modify" | "up" | "down" | "add" | "connect" | "reload"));
         if mutating && deck_guard_deny(args) { return Ok(String::new()); }
-        let out = Command::new("nmcli").args(args).env("LC_ALL", "C").env("LANG", "C").stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        let out = crate::bounded(40, "nmcli").args(args).env("LC_ALL", "C").env("LANG", "C").stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+    }
+    fn saved(&self, ssid: &str) -> Option<Profile> {
+        saved_profile(&self.profiles(), ssid, |uuid| {
+            self.cmd(&["-e", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", uuid]).ok().map(|s| s.trim_end_matches('\n').to_string()).filter(|s| !s.is_empty())
+        }).cloned()
     }
     fn iface(&self) -> String {
         let mut g = self.iface.lock().unwrap();
         if let Some(i) = &*g { return i.clone(); }
         let found = self.cmd(&["-t", "-f", "DEVICE,TYPE", "device"]).ok().and_then(|o| o.lines().find_map(|l| { let f = split_terse(l); (f.len() >= 2 && f[1] == "wifi").then(|| f[0].clone()) }));
-        let i = found.unwrap_or_else(|| "wlan0".into());
-        *g = Some(i.clone());
-        i
+        // Remember only an adapter that was really seen: NetworkManager may not answer yet right after boot or resume.
+        *g = found.clone();
+        found.unwrap_or_else(|| "wlan0".into())
     }
 }
 
@@ -328,7 +347,7 @@ impl WifiBackend for Nmcli {
     fn connect(&self, req: &ConnectRequest, cancel: &AtomicBool) -> Result<(), ConnectError> {
         if !req.security.supported() { return Err(ConnectError::Unsupported); }
         let iface = self.iface();
-        let existing = profile_for(&self.profiles(), &req.ssid).cloned();
+        let existing = self.saved(&req.ssid);
         let created = existing.is_none();
         let cmds = connect_commands(req, &iface, existing.as_ref());
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -358,13 +377,11 @@ impl WifiBackend for Nmcli {
     }
     fn disconnect(&self) -> Result<(), String> { let i = self.iface(); self.cmd(&["device", "disconnect", &i]).map(|_| ()) }
     fn forget(&self, ssid: &str) -> Result<(), String> {
-        let profiles = self.profiles();
-        let p = profile_for(&profiles, ssid).ok_or_else(|| "profile not found".to_string())?;
+        let p = self.saved(ssid).ok_or_else(|| "profile not found".to_string())?;
         self.cmd(&["connection", "delete", "uuid", &p.uuid]).map(|_| ())
     }
     fn set_autoconnect(&self, ssid: &str, on: bool) -> Result<(), String> {
-        let profiles = self.profiles();
-        let p = profile_for(&profiles, ssid).ok_or_else(|| "profile not found".to_string())?;
+        let p = self.saved(ssid).ok_or_else(|| "profile not found".to_string())?;
         self.cmd(&["connection", "modify", "uuid", &p.uuid, "connection.autoconnect", if on { "yes" } else { "no" }]).map(|_| ())
     }
 }
@@ -613,6 +630,30 @@ mod tests {
         assert_eq!(c[0][..4], ["connection", "modify", "uuid", "U"]);
         assert!(c[0].join(" ").contains("wifi-sec.key-mgmt none wifi-sec.wep-key-type passphrase wifi-sec.wep-key0 12345"));
         assert_eq!(c[1].join(" "), "connection up uuid U ifname wlan0");
+    }
+
+    #[test]
+    fn a_tap_on_a_saved_network_keeps_its_password_and_address() {
+        let p = Profile { name: "My Net".into(), uuid: "U".into(), autoconnect: false, active: false };
+        for sec in [Security::Wpa2, Security::Wpa3, Security::Wep, Security::Open] {
+            assert_eq!(connect_commands(&req(sec, ""), "wlan0", Some(&p)), [["connection", "up", "uuid", "U", "ifname", "wlan0"]]);
+        }
+        // a typed password still replaces the stored one
+        assert_eq!(connect_commands(&req(Security::Wpa2, "new"), "wlan0", Some(&p)).len(), 2);
+    }
+
+    #[test]
+    fn a_numbered_profile_of_another_network_is_not_taken_for_this_one() {
+        let p = |name: &str, uuid: &str| Profile { name: name.into(), uuid: uuid.into(), autoconnect: true, active: false };
+        let ssid_of = |uuid: &str| Some(match uuid { "a" => "Cafe 1", "b" => "Cafe", _ => return None }.to_string());
+        // "Cafe 1" is a network of its own here, "Cafe 2" is the duplicate NetworkManager numbered
+        let all = [p("Cafe 1", "a"), p("Cafe 2", "b")];
+        assert_eq!(saved_profile(&all, "Cafe", ssid_of).unwrap().uuid, "b");
+        assert_eq!(saved_profile(&all, "Cafe 1", ssid_of).unwrap().uuid, "a");
+        assert!(saved_profile(&all[..1], "Cafe", ssid_of).is_none(), "must not connect to, or forget, another network");
+        // unreadable SSID: only the exact name counts
+        assert_eq!(saved_profile(&[p("Cafe", "x")], "Cafe", ssid_of).unwrap().uuid, "x");
+        assert!(saved_profile(&[p("Cafe 1", "x")], "Cafe", ssid_of).is_none());
     }
 
     #[test]

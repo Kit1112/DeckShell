@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use steam_bridge::art::{ArtResolver, Mapped};
+use steam_bridge::{js, Downloads};
 
 use crate::app::{fmt_size, App};
 use crate::assets::t_or;
@@ -288,6 +289,16 @@ impl DownloadArtwork {
     }
 }
 
+/// Another device of the account (`js::DOWNLOAD_DEVICES`).
+#[derive(Clone, Debug, PartialEq)]
+struct Device { id: String, name: String }
+
+fn devices(v: &serde_json::Value) -> Vec<Device> {
+    v.as_array().into_iter().flatten()
+        .filter_map(|d| Some(Device { id: d["id"].as_str().filter(|id| !id.is_empty() && *id != "0")?.into(), name: d["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("—").into() }))
+        .collect()
+}
+
 pub struct State {
     pub page: Option<Page>,
     pub lines: Vec<Line>,
@@ -296,14 +307,20 @@ pub struct State {
     /// Кнопка в строке: 0 карточка, 1 действие, 2 убрать.
     pub col: i32,
     pub vy: f32,
+    /// Reads the shown device while it is not this one.
     pub timer: Timer,
+    /// Another device whose downloads the page shows, and Steam's last snapshot of it.
+    device: Option<Device>,
+    remote: Option<Downloads>,
+    /// Devices of the open menu.
+    devices: Vec<Device>,
     model: Rc<VecModel<DlPageRow>>,
     artwork: Option<DownloadArtwork>,
     artwork_generation: u64,
 }
 impl Default for State {
     fn default() -> Self {
-        State { page: None, lines: vec![], focus: 0, col: 0, vy: 0.0, timer: Timer::default(), model: Rc::new(VecModel::default()), artwork: None, artwork_generation: 0 }
+        State { page: None, lines: vec![], focus: 0, col: 0, vy: 0.0, timer: Timer::default(), device: None, remote: None, devices: vec![], model: Rc::new(VecModel::default()), artwork: None, artwork_generation: 0 }
     }
 }
 
@@ -356,7 +373,7 @@ impl App {
     /// Данные Steam изменились (или страницу открыли): перестроить страницу из последнего снимка.
     pub fn on_downloads_data(&mut self) {
         self.dl_menu_refresh();
-        if let Some(d) = self.dl_menu_data() {
+        if let Some(d) = self.dl_page_data() {
             for i in &d.items {
                 if let Some(&gi) = self.gidx.get(&i.appid) {
                     self.request(gi, Kind::Header);
@@ -383,14 +400,108 @@ impl App {
         }
     }
 
+    /// Steam's snapshot behind the page.
+    pub fn dl_shown(&self) -> Option<&Downloads> {
+        if self.dl.device.is_some() { self.dl.remote.as_ref() } else { self.live.downloads.as_ref() }
+    }
+
+    fn dl_page_data(&self) -> Option<Downloads> {
+        if self.dl.device.is_none() { return self.dl_menu_data(); }
+        let mut d = self.dl.remote.clone()?;
+        for i in d.items.iter_mut().filter(|i| i.name.is_none()) {
+            i.name = self.gidx.get(&i.appid).map(|&gi| self.games()[gi].name.clone());
+        }
+        Some(d)
+    }
+
+    /// Y: the devices Steam is connected to, this one first.
+    fn dl_devices_open(&mut self) {
+        crate::setters::read(js::DOWNLOAD_DEVICES.into(), |a, v| {
+            if a.router.current() != &Route::Downloads || a.lb.menu.is_some() { return; }
+            a.dl_devices_show(devices(&v));
+        });
+    }
+
+    fn dl_devices_show(&mut self, list: Vec<Device>) {
+        use super::library::{MItem, MenuAct, MenuKind};
+        if list.is_empty() && self.dl.device.is_none() {
+            return self.toast(i18n::tr_ref("downloads.no_other_devices"));
+        }
+        let it = |label: String, act: MenuAct| MItem { label, kind: 0, sep: false, arrow: false, act };
+        let mut items = vec![it(t_or("#Downloads_ThisDevice", i18n::tr_ref("downloads.this_device_name")), MenuAct::DlDevice(0))];
+        items.extend(list.iter().enumerate().map(|(i, d)| it(d.name.clone(), MenuAct::DlDevice(i + 1))));
+        items.push(it(t_or("#Button_Cancel", i18n::tr_ref("downloads.cancel")), MenuAct::Cancel));
+        let shown = self.dl.device.as_ref().and_then(|now| list.iter().position(|d| d.id == now.id)).map_or(0, |i| i + 1);
+        self.dl.devices = list;
+        self.open_custom_menu(MenuKind::Download, t_or("#Downloads_ChangeDevice", i18n::tr_ref("downloads.switch_device")), items, shown);
+    }
+
+    pub fn dl_device_chosen(&mut self, i: usize) {
+        let device = i.checked_sub(1).and_then(|i| self.dl.devices.get(i).cloned());
+        if device == self.dl.device { return; }
+        self.dl_device_set(device);
+        self.on_downloads_data();
+        self.update_hint();
+    }
+
+    fn dl_device_set(&mut self, device: Option<Device>) {
+        self.dl.timer.stop();
+        self.dl.remote = None;
+        self.dl.lines.clear();
+        self.dl.focus = 0;
+        self.dl.vy = 0.0;
+        let name = device.as_ref().map_or_else(|| crate::screens::stock_label("#Downloads_ThisDeviceUppercase", "downloads.this_device").to_string(), |d| d.name.to_uppercase());
+        self.ui().global::<DownloadsState>().set_label_this_device(name.into());
+        self.dl.device = device;
+        if self.dl.device.is_some() {
+            self.dl_device_read();
+            self.dl.timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), || super::defer(|a| a.dl_device_read()));
+        }
+    }
+
+    /// The page always opens with this device.
+    pub fn dl_device_leave(&mut self) {
+        self.dl.timer.stop();
+        if self.dl.device.is_some() { self.dl_device_set(None); }
+    }
+
+    fn dl_device_read(&mut self) {
+        let Some(device) = self.dl.device.clone() else { return };
+        let Some(bridge) = crate::actions::bridge() else { return };
+        std::thread::spawn(move || {
+            // no answer keeps the last snapshot; "null" means the device is gone
+            let Ok(v) = bridge.eval_json(&js::downloads_of(&device.id)) else { return };
+            let read = steam_bridge::parse_downloads(&v).ok();
+            super::defer(move |a| a.dl_device_read_done(&device, read));
+        });
+    }
+
+    fn dl_device_read_done(&mut self, device: &Device, read: Option<Downloads>) {
+        if self.dl.device.as_ref() != Some(device) || self.dl.remote == read && read.is_some() { return; }
+        if read.is_none() {
+            self.toast(&i18n::tr_args("downloads.device_gone", &[("device", &device.name)]));
+            self.dl_device_set(None);
+        }
+        self.dl.remote = read;
+        self.on_downloads_data();
+        self.update_hint();
+    }
+
     pub fn rebuild_dl(&mut self) {
-        let d = self.dl_menu_data();
-        let settings = self.dm.settings.clone().flatten();
+        let d = self.dl_page_data();
+        // the settings Steam reports are those of this device
+        let settings = self.dm.settings.clone().flatten().filter(|_| self.dl.device.is_none());
         let txt = Txt { tr: &t_or, time: &local_time, size: &fmt_size };
         let page = downloads_page::page(d.as_ref(), settings.as_ref(), &txt);
         // курсор остаётся на той же игре и кнопке, когда Steam меняет порядок
         let keep = self.dl.lines.get(self.dl.focus).filter(|l| l.appid != 0).map(|l| (l.appid, l.kind));
-        let lines = layout(&page);
+        let mut lines = layout(&page);
+        if self.dl.device.is_some() {
+            for l in lines.iter_mut().filter(|l| l.header == Some(HeaderAct::AutoUpdates)) {
+                l.header = None;
+                l.hb.clear();
+            }
+        }
         let same = keep.and_then(|(id, k)| lines.iter().position(|l| l.appid == id && l.kind == k));
         let fresh = same.is_none() && (self.dl.lines.is_empty() || !lines.get(self.dl.focus).is_some_and(Line::focusable));
         self.dl.focus = same.unwrap_or_else(|| if fresh { first_focus(&lines) } else { self.dl.focus });
@@ -446,8 +557,6 @@ impl App {
             }
         }).collect();
         self.dl.model.set_vec(rows);
-        let ui = self.ui();
-        let st = ui.global::<DownloadsState>();
         let (head, detail, net, peak, disc) = match &self.dl.page {
             Some(p) => (p.summary.headline.clone(), p.summary.detail.clone(), p.summary.net.clone(), p.summary.peak.clone(), p.summary.disc.clone()),
             None => Default::default(),
@@ -471,7 +580,12 @@ impl App {
     fn push_dl_indicator(&mut self) {
         let ui = self.ui();
         let tb = ui.global::<crate::TopBarState>();
-        let hero = self.dl.page.as_ref().and_then(|p| p.hero.as_ref());
+        // the header shows this device whatever the page shows
+        let local = self.dl.device.is_some().then(|| {
+            let txt = Txt { tr: &t_or, time: &local_time, size: &fmt_size };
+            downloads_page::page(self.dl_menu_data().as_ref(), None, &txt)
+        });
+        let hero = local.as_ref().or(self.dl.page.as_ref()).and_then(|p| p.hero.as_ref());
         tb.set_dl_active(hero.is_some());
         tb.set_dl_progress(hero.map_or(-1.0, |h| h.progress));
         tb.set_dl_muted(hero.is_some_and(|h| h.error || h.dim));
@@ -515,7 +629,7 @@ impl App {
     pub fn handle_downloads(&mut self, a: Action) {
         let Some(line) = self.dl.lines.get(self.dl.focus).cloned() else {
             if a == Action::Y {
-                self.dl_toggle_all();
+                self.dl_devices_open();
             }
             return;
         };
@@ -543,8 +657,8 @@ impl App {
                 }
                 return;
             }
-            // Y: «Сменить устройство» — у DeckShell одно управляемое устройство, Steam других не сообщает
-            Action::Y => return self.toast(i18n::tr_ref("downloads.downloads_of_other_devices_are_not_available")),
+            // Y: «Сменить устройство»
+            Action::Y => return self.dl_devices_open(),
             Action::Menu => return self.dl_context_menu(),
             _ => return,
         }
@@ -575,14 +689,6 @@ impl App {
         self.push_dl();
     }
 
-    /// Y: приостановить / возобновить все загрузки по паузе, которую сообщил Steam; неизвестная пауза — ничего не отправляется.
-    fn dl_toggle_all(&mut self) {
-        match self.live.downloads.as_ref().and_then(|d| d.overview.paused) {
-            Some(p) => self.dl_run(Op::EnableAll(p)),
-            None => self.toast(i18n::tr_ref("downloads.steam_did_not_say_if_downloads_were")),
-        }
-    }
-
     /// Одно действие очереди: запись в Steam и ожидание его следующего снимка (без подмены локального состояния).
     pub fn dl_run(&mut self, op: Op) {
         if let Op::ViewInLibrary(id) = op {
@@ -593,8 +699,14 @@ impl App {
             return;
         }
         if let Some(js) = op.js() {
-            self.dl_menu_write("download", js);
+            self.dl_write("download", js);
         }
+    }
+
+    fn dl_write(&mut self, what: &'static str, command: String) {
+        let Some(device) = self.dl.device.clone() else { return self.dl_menu_write(what, command) };
+        // the menu writes and re-reads this device; the timer re-reads the other one
+        self.dl_menu_write(what, js::for_download_device(&command, &device.id));
     }
 
     /// «Скрыть все»: убрать из списка каждую завершённую игру одним запросом.
@@ -603,18 +715,21 @@ impl App {
             return;
         }
         let calls: Vec<String> = ids.iter().filter_map(|&appid| Op::Remove { appid, reenable: false }.js()).collect();
-        self.dl_menu_write("clear-completed", format!("[{}]", calls.join(",")));
+        self.dl_write("clear-completed", format!("[{}]", calls.join(",")));
     }
 
     /// START на карточке: все стоковые действия игры (включая «Выше» и «Ниже» в очереди).
     fn dl_context_menu(&mut self) {
         use super::library::{MItem, MenuAct, MenuKind};
         let Some(line) = self.dl.lines.get(self.dl.focus).filter(|l| l.appid != 0).cloned() else { return };
-        let Some(d) = self.dl_menu_data() else { return };
-        let settings = self.dm.settings.clone().flatten();
+        let Some(d) = self.dl_page_data() else { return };
+        let remote = self.dl.device.is_some();
+        let settings = self.dm.settings.clone().flatten().filter(|_| !remote);
         let it = |label: String, act: MenuAct| MItem { label, kind: 0, sep: false, arrow: false, act };
         let mut items: Vec<MItem> = downloads_page::actions(&d, line.appid, settings.as_ref())
             .into_iter()
+            // a launch can only be ordered on this device
+            .filter(|a| !(remote && matches!(a.op, Op::LaunchOnComplete { .. })))
             .map(|a| it(if a.token.is_empty() { a.fallback.to_string() } else { t_or(a.token, a.fallback) }, MenuAct::Dl(a.op)))
             .collect();
         if items.is_empty() {

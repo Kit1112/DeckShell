@@ -229,6 +229,8 @@ struct St {
     dlg: Option<Dlg>,
     show_all: bool,
     status: Option<String>,
+    /// "Record this game"; None until Steam answered (Steam shows no row then either).
+    rec_on: Option<bool>,
     gen: u64,
 }
 
@@ -254,6 +256,7 @@ impl St {
             prompt: None,
             dlg: None,
             show_all: false,
+            rec_on: None,
             status: None,
             gen: 0,
         }
@@ -324,8 +327,9 @@ r.vecBetas=(d.vecBetas||[]).map(b=>({{strName:b.strName,strDescription:b.strDesc
 r.vecDLC=(d.vecDLC||[]).map(x=>({{unAppID:x.unAppID,strName:x.strName,bEnabled:x.bEnabled,lDiskUsageBytes:x.lDiskUsageBytes,strState:x.strState,rtPurchaseDate:x.rtPurchaseDate}}));\
 r.app_type=o.app_type;r.is_shortcut=!!o.BIsShortcut();\
 try{{r.hidden=!!collectionStore.BIsHidden(id)}}catch(e){{}}\
+try{{r.private=appStore.BIsAppPrivate(id)===true}}catch(e){{}}\
 try{{r.sort_as=(o.BIsShortcut()?o.sort_as:appStore.GetCustomSortAs(id))||''}}catch(e){{r.sort_as=''}}\
-try{{const s=settingsStore.settings;r.overlay_global=s.enable_overlay;r.rec_mode=s.gamerecording_background_mode;r.show_all=s.compat_show_all_tools}}catch(e){{}}\
+try{{const s=settingsStore.clientSettings;r.overlay_global=s.enable_overlay;r.rec_mode=s.gamerecording_background_mode;r.show_all=s.compat_show_all_tools}}catch(e){{}}\
 return r}})()"
     )
 }
@@ -356,6 +360,27 @@ fn refresh(id: u32) {
         }
         rebuild(a, false);
     });
+    // On its own: it needs Steam's internal service object, and a failure there must not empty the whole page.
+    setters::read(steam_bridge::app_options::recording(game_id(id)), move |a, v| {
+        {
+            let mut s = st();
+            if s.gen != gen || s.app_id != id { return; }
+            s.rec_on = v.as_bool();
+        }
+        rebuild(a, false);
+    });
+}
+
+/// Steam's 64-bit game id: a non-Steam game carries its app id in the upper half.
+fn game_id(app_id: u32) -> u64 {
+    if st().shortcut { (u64::from(app_id) << 32) | 0x0200_0000 } else { app_id.into() }
+}
+
+fn rec_opts() -> Vec<(String, String)> {
+    vec![
+        ("1".into(), t_or("#AppProperties_GameRecording_Enabled", i18n::tr_ref("properties.enabled"))),
+        ("0".into(), t_or("#AppProperties_GameRecording_Disabled", i18n::tr_ref("properties.rec_disabled"))),
+    ]
 }
 
 /// Setter write + optimistic update of the cached details (`key` = AppDetails property to patch) + a re-read when really connected.
@@ -809,12 +834,15 @@ fn build(s: &St, tab: Tab) -> Vec<F> {
                 _ => t_or("#AppProperties_GameRecording_GlobalStatus_Never", i18n::tr_ref("properties.game_recording_down")),
             };
             f.push(F::new(5, Fid::RecGlobal, t_or("#AppProperties_GameRecording_GlobalStatus", i18n::tr_ref("properties.game_recording_2")) + ": " + &mode).btn(t_or("#AppProperties_GameRecording_GlobalStatus_Button", i18n::tr_ref("properties.manage_game_recording"))));
-            f.push(F::new(3, Fid::RecEnable, t_or("#AppProperties_GameRecording_Enabled_Label", i18n::tr_ref("properties.a_record_of_this_game"))).desc(t_or("#AppProperties_GameRecording_Enabled_Description", "")).val(t_or("#AppProperties_GameRecording_Enabled", i18n::tr_ref("properties.enabled"))));
+            if let Some(on) = s.rec_on {
+                let desc = t_or(if on { "#AppProperties_GameRecording_Enabled_Description" } else { "#AppProperties_GameRecording_Disabled_Description" }, "");
+                f.push(F::new(3, Fid::RecEnable, t_or("#AppProperties_GameRecording_Enabled_Label", i18n::tr_ref("properties.a_record_of_this_game"))).desc(desc).val(opt_label(&rec_opts(), if on { "1" } else { "0" })));
+            }
         }
         Tab::Privacy => {
             f.push(F::new(2, Fid::Hidden, t_or("#AppProperties_Privacy_MarkAppHidden", i18n::tr_ref("properties.hide_in_library"))).desc(t_or("#AppProperties_Privacy_MarkAppHidden_Description", "")).on(b_of(d, "hidden")));
             if !s.shortcut {
-                f.push(F::new(2, Fid::Private, t_or("#AppProperties_Privacy_MarkAppPrivate", i18n::tr_ref("properties.mark_as_private"))).desc(t_or("#AppProperties_Privacy_MarkAppPrivate_Description", "")).on(b_of(d, "private")).dis(true));
+                f.push(F::new(2, Fid::Private, t_or("#AppProperties_Privacy_MarkAppPrivate", i18n::tr_ref("properties.mark_as_private"))).desc(t_or("#AppProperties_Privacy_MarkAppPrivate_Description", "")).on(b_of(d, "private")).dis(!d["private"].is_boolean()));
             }
         }
         Tab::Custom => {
@@ -1048,7 +1076,7 @@ fn open_files(a: &mut App, fid: Fid, dir: PathBuf, pick_dir: bool, title: String
     let (items, entries) = list_dir(&dir, pick_dir);
     {
         let mut s = st();
-        s.popup = Some(Popup { title, sub: dir.display().to_string(), items, idx: if pick_dir { 0 } else { 0 }, cur: -1, kind: PopupKind::Files { dir, pick_dir, fid }, entries });
+        s.popup = Some(Popup { title, sub: dir.display().to_string(), items, idx: 0, cur: -1, kind: PopupKind::Files { dir, pick_dir, fid }, entries });
     }
     sync(a);
 }
@@ -1098,6 +1126,12 @@ fn apply_option(a: &mut App, fid: Fid, v: &str) {
     let id = st().app_id;
     match fid {
         Fid::Lang => write(a, "app-language", apps("SetAppCurrentLanguage", id, &js_str(v)), Some(("selectedLanguage", json!({"strShortName": v})))),
+        Fid::RecEnable => {
+            let on = v == "1";
+            if st().rec_on == Some(on) { return; }
+            st().rec_on = Some(on);
+            write(a, "game-recording", steam_bridge::app_options::set_recording(game_id(id), on), None);
+        }
         Fid::Res => write(a, "app-resolution", apps("SetAppResolutionOverride", id, &js_str(v)), Some(("strResolutionOverride", json!(v)))),
         Fid::AutoUpdate => {
             let n: i64 = v.parse().unwrap_or(0);
@@ -1164,6 +1198,7 @@ fn activate(a: &mut App) {
             {
                 let mut s = st();
                 s.show_all = !s.show_all;
+                crate::setters::client_setting("compat_show_all_tools", &json!(s.show_all));
             }
             rebuild(a, false);
         }
@@ -1267,7 +1302,15 @@ fn activate(a: &mut App) {
             close(a);
             crate::sgdb::open(a, id);
         }
-        Fid::RecEnable | Fid::Private | Fid::None => {}
+        Fid::RecEnable => {
+            let Some(on) = st().rec_on else { return };
+            open_popup(a, Fid::RecEnable, f.label.clone(), String::new(), rec_opts(), if on { "1" } else { "0" });
+        }
+        Fid::Private => {
+            if !d["private"].is_boolean() { return; }
+            write(a, "private", steam_bridge::app_options::set_private(id, true, !f.on), Some(("private", json!(!f.on))));
+        }
+        Fid::None => {}
     }
     let _ = shortcut;
 }

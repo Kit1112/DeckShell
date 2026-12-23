@@ -33,7 +33,14 @@ pub struct App {
     pub review_percentage: u32,
     pub release_date: u64,
     pub recent_activity_time: u64,
+    /// Bit `i` = the app matches `APP_FEATURES[i]`.
+    pub features: u32,
 }
+
+/// Library filter options computed by `js::APPS` (Steam `EAppFeature` / genre names, tokens `#FilterElement_<name>`).
+pub const APP_FEATURES: [&str; 19] = ["FullControllerSupport", "PartialControllerSupport", "SinglePlayer", "MultiPlayer", "CoOp", "TradingCards", "Workshop",
+    "Achievements", "RemotePlayTogether", "GenreAction", "GenreAdventure", "GenreCasual", "GenreIndie", "GenreMMO", "GenreRacing", "GenreRPG", "GenreSimulation",
+    "GenreSports", "GenreStrategy"];
 
 impl App {
     pub fn is_game(&self) -> bool {
@@ -250,6 +257,7 @@ pub fn parse_apps(v: &Value) -> Result<Vec<App>> {
                 review_percentage: u(&r[15]) as u32,
                 release_date: u(&r[16]),
                 recent_activity_time: u(&r[17]),
+                features: r.get(18).map(u).unwrap_or(0) as u32,
             })
         })
         .collect()

@@ -240,12 +240,20 @@ fn accept_overlay_result(p: &mut PerfState, generation: u64, observed: Option<i3
     if p.overlay_pending.map(|(g, _)| g) != Some(generation) { return false; }
     p.overlay_pending = None;
     if ambiguous { p.overlay_write_failed = true; }
+    show_overlay(p, observed);
+    true
+}
+fn show_overlay(p: &mut PerfState, observed: Option<i32>) {
     p.overlay_observed = observed;
     if let Some(level) = observed {
         p.overlay = level > 0;
         if level > 0 { p.level = level; }
     }
-    true
+}
+fn settle_overlay(p: &mut PerfState, level: i32) {
+    p.overlay_write_failed = false;
+    p.overlay_pending = None;
+    show_overlay(p, Some(level));
 }
 
 #[cfg(test)]
@@ -272,6 +280,10 @@ mod overlay_tests {
         assert!(accept_overlay_result(&mut p, 3, None, true));
         assert_eq!(p.overlay_observed, None);
         assert_eq!(p.level, 4);
+        assert!(p.overlay_write_failed);
+        settle_overlay(&mut p, 2);
+        assert!(!p.overlay_write_failed, "the control is usable again");
+        assert_eq!((p.overlay_observed, p.overlay, p.level), (Some(2), true, 2));
     }
 }
 fn qam_max_scroll(content_h: f32) -> f32 { (content_h + 24.0 - PANEL_H).max(0.0) }
@@ -672,6 +684,8 @@ pub struct State {
     ftab_defaulted: bool,
     friends_loading: bool,
     notifs: Vec<Notif>,
+    /// Number of the newest notification request; answers to older ones, and to lists changed since, are dropped.
+    notifs_request: u32,
     plugins: Vec<String>,
     icons: HashMap<&'static str, Image>,
     pub avatar_cache: HashMap<String, Image>,
@@ -711,6 +725,7 @@ impl Default for State {
             ftab_defaulted: false,
             friends_loading: false,
             notifs: vec![],
+            notifs_request: 0,
             plugins: vec![],
             icons: HashMap::new(),
             avatar_cache: HashMap::new(),
@@ -827,12 +842,16 @@ fn brightness_readback(status: &mut Status, observed: Option<(f32, bool)>, popup
 
 // Steam Deck (unlike Steam Frame) exposes input gain up to 130%.
 const MIC_MAX: f32 = 1.3;
-fn mic_to_slider(v: f32) -> f32 { (v / MIC_MAX).clamp(0.0, 1.0) }
-fn slider_to_mic(v: f32) -> f32 { v.clamp(0.0, 1.0) * MIC_MAX }
+pub(crate) fn mic_to_slider(v: f32) -> f32 { (v / MIC_MAX).clamp(0.0, 1.0) }
+pub(crate) fn slider_to_mic(v: f32) -> f32 { v.clamp(0.0, 1.0) * MIC_MAX }
 
-fn mic_volume() -> Option<f32> {
-    let o = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).output().ok()?;
-    String::from_utf8_lossy(&o.stdout).split_whitespace().nth(1)?.parse::<f32>().ok()
+use deck_system::mic_volume;
+
+fn notif_row(i: &steam_bridge::Notification) -> Notif {
+    let d: serde_json::Value = serde_json::from_str(&i.data).unwrap_or_default();
+    let label = ["strTitle", "title", "strBody", "body", "name", "game_name"].iter().find_map(|k| d[*k].as_str()).map(str::to_owned).unwrap_or_else(|| t_or("#NotificationsMenu_Title", i18n::tr_ref("qam.notification")));
+    let appid = ["appid", "app_id", "nAppID", "unAppID"].iter().find_map(|k| d[*k].as_u64()).map(|x| x as u32);
+    Notif { id: i.id, label, appid }
 }
 
 /// Name of the internal panel as Steam shows it ("EDP-1 7\"": DRM connector + diagonal; the Deck LCD is 7 inch).
@@ -852,15 +871,6 @@ fn display_name() -> Option<String> {
 /// SystemStoragStore.AirplaneModeEnabled through the bridge (docs/engine/qam.json airplane_wifi).
 fn airplane() -> Option<bool> {
     actions::bridge()?.eval_json("window.SystemStoragStore?.AirplaneModeEnabled?.Value ?? null").ok()?.as_bool()
-}
-
-/// Bridge JS or an external command; logged instead of executed under DECKSHELL_DRYRUN.
-fn sys_write(what: &str, f: impl FnOnce() + Send + 'static) {
-    if actions::dryrun() {
-        eprintln!("[deckshell] DRYRUN qam {what}");
-        return;
-    }
-    std::thread::spawn(f);
 }
 
 /// System status (sysfs / PipeWire / D-Bus) on a worker thread every 4 s; never blocks the UI thread.
@@ -1152,6 +1162,13 @@ impl App {
 
     pub fn on_perf_overlay_result(&mut self, generation: u64, observed: Option<i32>, ambiguous: bool) {
         if !accept_overlay_result(&mut self.qm.perf, generation, observed, ambiguous) { return; }
+        OVERLAY_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.qam_refresh_light();
+    }
+
+    /// Steam's level stopped changing after a write without an answer: the control works again.
+    pub fn on_perf_overlay_settled(&mut self, level: i32) {
+        settle_overlay(&mut self.qm.perf, level);
         OVERLAY_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.qam_refresh_light();
     }
@@ -1484,21 +1501,23 @@ impl App {
     }
 
     fn qam_load_notifs(&mut self) {
-        let items: Vec<Notif> = actions::bridge()
-            .and_then(|b| b.notifications().ok())
-            .map(|n| {
-                n.items
-                    .iter()
-                    .map(|i| {
-                        let d: serde_json::Value = serde_json::from_str(&i.data).unwrap_or_default();
-                        let label = ["strTitle", "title", "strBody", "body", "name", "game_name"].iter().find_map(|k| d[*k].as_str()).map(str::to_owned).unwrap_or_else(|| t_or("#NotificationsMenu_Title", i18n::tr_ref("qam.notification")));
-                        let appid = ["appid", "app_id", "nAppID", "unAppID"].iter().find_map(|k| d[*k].as_u64()).map(|x| x as u32);
-                        Notif { id: i.id, label, appid }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.qm.notifs = items;
+        let Some(bridge) = actions::bridge() else {
+            self.qm.notifs.clear();
+            return;
+        };
+        self.qm.notifs_request = self.qm.notifs_request.wrapping_add(1);
+        let request = self.qm.notifs_request;
+        // Steam answers late when it is busy; the menu must open at once and show what it has until then
+        std::thread::spawn(move || {
+            let loaded = bridge.notifications().ok().map(|n| n.items.iter().map(notif_row).collect());
+            crate::screens::defer(move |app| app.qam_notifs_loaded(request, loaded));
+        });
+    }
+
+    fn qam_notifs_loaded(&mut self, request: u32, loaded: Option<Vec<Notif>>) {
+        if self.qm.notifs_request != request { return; }
+        self.qm.notifs = loaded.unwrap_or_default();
+        if self.qm.open && self.qm.tab == 0 { self.qam_rebuild(false); }
     }
 
     fn qam_load_friends(&mut self) {
@@ -2255,6 +2274,7 @@ impl App {
                 if let Some(n) = self.qm.notifs.get(i).cloned() {
                     self.act(Act::NotifDismiss(n.id));
                     self.qm.notifs.remove(i);
+                    self.qm.notifs_request = self.qm.notifs_request.wrapping_add(1);
                     if let Some(gi) = n.appid.and_then(|id| self.gidx.get(&id).copied()) {
                         self.qm.open = false;
                         self.sync_overlays();
@@ -2315,6 +2335,7 @@ impl App {
                 if let Some(n) = self.qm.notifs.get(i).cloned() {
                     self.act(Act::NotifDismiss(n.id));
                     self.qm.notifs.remove(i);
+                    self.qm.notifs_request = self.qm.notifs_request.wrapping_add(1);
                     self.qam_rebuild(false);
                     self.qam_refresh_light();
                 }
@@ -2446,10 +2467,7 @@ impl App {
             Item::Mic => {
                 let v = slider_to_mic(v);
                 self.qm.st.mic = Some(v);
-                sys_write(&format!("mic volume {v:.2}"), move || {
-                    if deck_system::guard::deny("wpctl set-volume mic") { return; }
-                    let _ = std::process::Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{v:.2}")]).status();
-                });
+                crate::actions::set_mic_volume(v);
             }
             Item::TextSize => {
                 let p = &mut self.qm.perf;

@@ -501,6 +501,16 @@ impl Files {
     }
     fn backup_of(&self, p: &Path) -> PathBuf { self.backup_dir.join(p.file_name().unwrap_or_default()) }
 
+    /// Копии прошлых смен (в них файлы входа Steam) не копятся: остаются три последние вместе с текущей.
+    fn drop_old_backups(&self) {
+        let Some(rd) = self.backup_dir.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return };
+        let mut old: Vec<(u64, PathBuf)> = rd.flatten()
+            .filter_map(|e| Some((e.file_name().to_str()?.strip_prefix("backup-")?.parse().ok()?, e.path())))
+            .filter(|(_, p)| *p != self.backup_dir).collect();
+        old.sort();
+        for (_, dir) in old.iter().rev().skip(2) { let _ = std::fs::remove_dir_all(dir); }
+    }
+
     /// Проверка и бэкап. Нужны оба файла и сохранённые данные цели.
     pub fn prepare(&self, target: &str) -> Result<(), String> {
         let users = std::fs::read_to_string(&self.loginusers).map_err(|e| tr_args("account_restart.loginusers_read_failed", &[("e", &e.to_string())]))?;
@@ -514,6 +524,7 @@ impl Files {
         for p in [&self.loginusers, &self.registry] {
             std::fs::copy(p, self.backup_of(p)).map_err(|e| tr_args("account_restart.backup_failed", &[("e", &e.to_string())]))?;
         }
+        self.drop_old_backups();
         Ok(())
     }
     /// Steam закрыт: выбрать `target`. При ошибке второго файла первый возвращается.
@@ -934,7 +945,13 @@ mod tests {
         assert!(f.prepare("gamma").unwrap_err().contains(crate::expected_text("пароль", "password")));
         assert!(f.prepare("nobody").is_err());
         assert!(!f.backup_dir.exists(), "при отказе бэкап не создаётся");
+        let siblings = f.backup_dir.parent().unwrap().to_path_buf();
+        for n in [1u64, 2, 3, 4] { std::fs::create_dir_all(siblings.join(format!("backup-{n}"))).unwrap(); }
         f.prepare("beta").unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&siblings).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with("backup-")).collect();
+        left.sort();
+        assert!(left.contains(&"backup-3".to_string()) && left.contains(&"backup-4".to_string()) && !left.contains(&"backup-1".to_string()) && !left.contains(&"backup-2".to_string()), "{left:?}");
+        assert!(f.backup_dir.is_dir());
         f.rewrite("beta").unwrap();
         assert!(std::fs::read_to_string(&f.registry).unwrap().contains("\"AutoLoginUser\"\t\t\"beta\""));
         assert_ne!(std::fs::read_to_string(&f.loginusers).unwrap(), USERS);
@@ -1008,6 +1025,9 @@ impl<'a> SystemHost<'a> {
         let dir = files.backup_dir.parent().map(Path::to_path_buf);
         let flow_file = dir.as_ref().map(|d| d.join("flow.json"));
         let journal = dir.map(|d| d.join("flow.log"));
+        if let Some(j) = journal.as_ref().filter(|j| std::fs::metadata(j).is_ok_and(|m| m.len() > 1 << 20)) {
+            let _ = std::fs::rename(j, j.with_extension("log.old"));
+        }
         SystemHost { files, steam_bin, cancel, on_phase, started: std::time::Instant::now(), op_id, flow: None, flow_file, journal }
     }
     fn save_flow(&self) {

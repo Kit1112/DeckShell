@@ -18,6 +18,7 @@ export component RecordingSettingsRows inherits Rectangle {
     in property <int> sel: -1;
     in property <bool> active;
     callback activated(int);
+    callback slid(int, float);
     for r[i] in root.rows: Rectangle {
         visible: r.kind != 0 && r.kind != 26;
         x: r.x; y: r.y; width: r.w; height: r.h;
@@ -80,11 +81,18 @@ export component RecordingSettingsRows inherits Rectangle {
                 Rectangle { x: 0px; y: 0px; width: 18px + (parent.width - 36px) * frac; height: parent.height; border-radius: 4px; background: #1a9fff; }
             }
             Rectangle { x: track-x + (375px - 36px) * frac; y: (parent.height - 36px) / 2; width: 36px; height: 36px; border-radius: 18px; background: #ffffff; drop-shadow-color: #00000059; drop-shadow-blur: 6px; }
-            Path { x: track-x + 18px + (375px - 36px) * tick - 10px; y: 11px; width: 20px; height: 11px; commands: "M 0 0 L 20 0 L 10 11 Z"; fill: #868f96; }
+            if r.shift != "": Path { x: track-x + 18px + (375px - 36px) * tick - 10px; y: 11px; width: 20px; height: 11px; commands: "M 0 0 L 20 0 L 10 11 Z"; fill: #868f96; }
         }
         if r.kind == 2: Toggle { x: parent.width - self.width; y: (parent.height - self.height) / 2; on: r.on; focused: root.active && root.sel == i; }
         if r.kind == 12: Text { width: parent.width; height: parent.height; text: r.label; color: #8b929a; font-size: 16.8px; wrap: word-wrap; }
-        if control: TouchArea { enabled: r.on >= 0; clicked => { root.activated(i); } }
+        if control: TouchArea {
+            property <length> at: self.mouse-x - (parent.width - 18px - 375px);
+            enabled: r.on >= 0;
+            clicked => {
+                if (r.kind == 27 && self.at >= 0px) { root.slid(i, clamp((self.at - 18px) / (375px - 36px), 0, 1)); }
+                else { root.activated(i); }
+            }
+        }
     }
 }
 

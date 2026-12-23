@@ -15,7 +15,7 @@ the STEAM menu, the Quick Access Menu and the Settings pages. It is reversible, 
   <img src="docs/screenshots/storage.png" width="48%" alt="Settings → Storage">
 </p>
 
-> ⚠️ **This is an early, experimental project (v0.2.2, pre-release).** Large parts are incomplete, many places contain
+> ⚠️ **This is an early, experimental project (v0.2.3, pre-release).** Large parts are incomplete, many places contain
 > **stubs / placeholders**, and it has only been tested on one Steam Deck (LCD/OLED not distinguished, SteamOS 3.x stable,
 > Russian UI language; English added in v0.1.1 and only lightly tested on a real Deck). Expect bugs. Read [Status](#status) and [Safety and recovery](#safety-and-recovery) before installing.
 
@@ -176,7 +176,7 @@ Bug reports with Deck model, SteamOS version and `~/.local/state/deckshell/` log
 Steam остаётся «движком»: подменяется только то, что вы видите и трогаете — главный экран, библиотека, страницы игр, меню STEAM, быстрое меню (QAM) и настройки.
 Всё обратимо, по умолчанию выключено, есть аварийный выключатель.
 
-> ⚠️ **Ранний экспериментальный проект (v0.2.2, пре-релиз).** Многое не доделано, **во многих местах заглушки**, проверялось на одной Деке (SteamOS 3.x, русский язык). Возможны баги. Прочитайте «Статус» и «Безопасность и откат» перед установкой.
+> ⚠️ **Ранний экспериментальный проект (v0.2.3, пре-релиз).** Многое не доделано, **во многих местах заглушки**, проверялось на одной Деке (SteamOS 3.x, русский язык). Возможны баги. Прочитайте «Статус» и «Безопасность и откат» перед установкой.
 
 ### Главное — что уже работает (и работает *кратно* лучше, чем в самом Steam)
 

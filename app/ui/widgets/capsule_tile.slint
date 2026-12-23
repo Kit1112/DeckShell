@@ -46,13 +46,13 @@ export component Card inherits Rectangle {
             ring-grow: 0px; ring-a: 1; pm: root.ambient ? 1 : 0; dim-k: 1;
             sh-dy: Tokens.tile-shadow-focus-dy; sh-blur: Tokens.tile-shadow-focus-blur; sh-col: Tokens.tile-shadow-focus-color;
             in {
-                animate transform-scale { duration: Tokens.dur-focus-in; easing: Tokens.ease-focus; }
-                animate ring-grow, ring-a { duration: Tokens.dur-outline-in; easing: Tokens.ease-css; }
+                animate transform-scale { duration: Shell.reduce-motion ? 0ms : Tokens.dur-focus-in; easing: Tokens.ease-focus; }
+                animate ring-grow, ring-a { duration: Shell.reduce-motion ? 0ms : Tokens.dur-outline-in; easing: Tokens.ease-css; }
                 animate pm { duration: Tokens.dur-outline-pulse; delay: Tokens.dur-outline-delay; easing: linear; }
                 animate dim-k, sh-dy, sh-blur, sh-col { duration: Tokens.dur-focus-out; easing: Tokens.ease-unfocus; }
             }
             out {
-                animate transform-scale, ring-grow, ring-a, pm, dim-k, sh-dy, sh-blur, sh-col { duration: Tokens.dur-focus-out; easing: Tokens.ease-unfocus; }
+                animate transform-scale, ring-grow, ring-a, pm, dim-k, sh-dy, sh-blur, sh-col { duration: Shell.reduce-motion ? 0ms : Tokens.dur-focus-out; easing: Tokens.ease-unfocus; }
             }
         }
     ]

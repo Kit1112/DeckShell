@@ -159,7 +159,9 @@ impl Gate {
         }
         self.last_scan = Some(now);
         let found = steam_virtual_pads(Path::new("/sys/class/input"));
-        self.pads.retain(|p| found.contains(&p.path));
+        // Steam may recreate a pad between two scans and get the same eventN: the path alone would keep a dead handle, and
+        // the new pad would feed our menus to the game.
+        self.pads.retain(|p| found.contains(&p.path) && connected(&p.grabbed));
         for path in found {
             if self.pads.iter().any(|p| p.path == path) {
                 continue;
@@ -252,6 +254,12 @@ fn grab(path: &Path) -> std::io::Result<Pad> {
     }
     count_events(&grabbed);
     Ok(Pad { path: path.to_path_buf(), grabbed, witness })
+}
+
+/// False once the device behind an open event node is gone.
+fn connected(f: &File) -> bool {
+    let mut version = 0i32;
+    unsafe { libc::ioctl(f.as_raw_fd(), ioc_read(0x01, 4), &mut version) == 0 } // EVIOCGVERSION
 }
 
 fn ungrab(pad: &Pad) {
@@ -448,7 +456,7 @@ mod tests {
         impl Drop for Destroy {
             fn drop(&mut self) { unsafe { libc::ioctl(self.0, 0x5502, 0) }; } // UI_DEV_DESTROY
         }
-        let _destroy = Destroy(fd);
+        let destroy = Destroy(fd);
         let mut sysname = [0u8; 64];
         assert!(unsafe { libc::ioctl(fd, 0x8040_552c, sysname.as_mut_ptr()) } >= 0); // UI_GET_SYSNAME(64)
         let sysname = String::from_utf8_lossy(&sysname).trim_end_matches('\0').to_string();
@@ -518,6 +526,10 @@ mod tests {
         assert_eq!(after.get(&(EV_KEY, BTN_A)), Some(&0));
         emit(EV_KEY, BTN_A, 1);
         assert_eq!(read_last(&game).get(&(EV_KEY, BTN_A)), Some(&1), "input must return after release");
+
+        assert!(connected(&pad.grabbed));
+        drop(destroy);
+        assert!(!connected(&pad.grabbed), "a removed pad must be let go even if a new one takes its node name");
     }
 
     #[test]

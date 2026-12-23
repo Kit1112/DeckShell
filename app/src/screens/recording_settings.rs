@@ -140,7 +140,7 @@ fn options(token: &str, snapshot: &Value) -> Option<(&'static str, Vec<(String, 
 pub(super) fn render_menu(ui: &AppWindow, state: &State) {
     let start = state.rows.iter().position(|r| r.tok.starts_with("recording-option:"));
     let st = ui.global::<RecordingSettingsState>();
-    let power = state.page_id() == super::power_page::PAGE;
+    let power = state.page_id() == super::power_page::PAGE || super::cards_page::is(&state.page_id());
     st.set_open(state.recording_menu.is_some());
     st.set_power(power);
     st.set_anchor_y(state.power_menu_y.into());
@@ -153,7 +153,9 @@ impl App {
     pub(in crate::screens) fn close_recording_menu(&mut self) {
         let token = self.se.recording_menu.take().map(|m| m.0);
         self.se.rows.retain(|r| !r.tok.starts_with("recording-option:"));
-        self.se.cf = token.and_then(|t| self.se.rows.iter().position(|r| r.tok == t));
+        // the selector buttons share one token: they are found by their row
+        let selector = self.se.selector.take().filter(|&i| self.se.rows.get(i).map(|r| r.tok.as_str()) == token.as_deref());
+        self.se.cf = selector.or_else(|| token.and_then(|t| self.se.rows.iter().position(|r| r.tok == t)));
         if self.se.page_id() == super::deck_as_controller::PAGE {
             self.controller_render();
         } else {

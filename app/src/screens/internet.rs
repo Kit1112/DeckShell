@@ -498,7 +498,7 @@ fn progress_view(p: &Prog) -> DialogView {
         let label = match p.stage { Stage::Success => lt("#Login_Continue", i18n::tr_ref("internet.continue")), _ => lt("#Button_Cancel", i18n::tr_ref("internet.cancel")) };
         b.push(DRow { kind: dk::STRIP, h: 96.0, value: label, focus: 1, item: 0, ..Default::default() }, 96.0);
     }
-    finish(b, items, p.focus.min(items - 1), None, false, 36.0 + if two { 0.0 } else { 0.0 }, 0.0)
+    finish(b, items, p.focus.min(items - 1), None, false, 36.0, 0.0)
 }
 
 fn confirm_text(c: Confirm, game_running: bool, has_network: bool) -> (String, String, bool) {
@@ -1052,7 +1052,11 @@ pub fn apply_connect(a: &mut App, generation: u64, result: Result<(), ConnectErr
         Err(ConnectError::Unsupported) => { with(|s| s.dialog = Some(Dialog::Alert(AlertKind::Unsupported))); }
         Err(_) if p.secured => {
             // stock: back to the password prompt, red «Не удалось подключиться»
-            let mut f = p.back.clone().unwrap_or_else(|| Form::new(&p.ssid, Security::Wpa2, false, &with(|s| s.mac.clone())));
+            let mut f = p.back.clone().unwrap_or_else(|| {
+                // the network's own security: a WPA3 or WEP profile saved as WPA2 could never connect
+                let (security, mac) = with(|s| (s.ap(&p.ssid).map_or(Security::Wpa2, |ap| ap.security), s.mac.clone()));
+                Form::new(&p.ssid, security, false, &mac)
+            });
             f.failed = true;
             f.focus = if f.security.needs_password() { F::Pass } else { F::Connect };
             with(|s| s.dialog = Some(Dialog::Form(f)));
@@ -1174,7 +1178,7 @@ fn confirm_ok(app: &mut App, c: Confirm) {
         Confirm::GoOffline if running => {}
         Confirm::GoOffline => { crate::setters::write("go-offline", "SteamClient.User.GoOffline()".into()); with(|s| s.offline_override = Some((true, Instant::now()))); }
         Confirm::GoOnline => { crate::setters::write("go-online", "SteamClient.User.GoOnline()".into()); with(|s| s.offline_override = Some((false, Instant::now()))); }
-        Confirm::DeleteBrowser => crate::setters::write("clear-browser-data", "SteamClient.Browser.ClearAllBrowsingData()".into()),
+        Confirm::DeleteBrowser => crate::setters::write_and_tell("clear-browser-data", "SteamClient.Browser.ClearAllBrowsingData()".into(), i18n::tr("setters.browser_data_cleared")),
     }
     close_and_refocus(app);
 }

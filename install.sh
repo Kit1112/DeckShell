@@ -11,7 +11,9 @@
 #   --purge         together with --uninstall: also delete ~/.local/share/deckshell
 #
 # Everything is user-level: no sudo, nothing in /usr, the SteamOS image and Steam itself are not modified.
+# The whole script is one function: a download cut off half-way runs nothing.
 set -eu
+main() {
 REPO="Kit1112/DeckShell"; VERSION=latest; ENABLE=0; UNINSTALL=0; PURGE=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -70,3 +72,5 @@ Installed DeckShell $(cat "$DATA/VERSION" 2>/dev/null).  Mode: $(cat "$CONF/mode
   Rollback:   bash $DATA/session/rollback.sh
   Remove all: curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | bash -s -- --uninstall --purge
 EOT
+}
+main "$@"

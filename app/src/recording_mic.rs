@@ -157,7 +157,9 @@ pub fn start() {
             let desired = if c.mode == "always" || enabled == Some(false) { gate = Gate::default(); None }
                 else if enabled.is_none() { gate = Gate::default(); Some(true) }
                 else { Some(!gate.step(&c.mode, input_down(&c.button))) };
-            if last_desired != desired || written.elapsed() >= Duration::from_millis(250) {
+            // Without a guardian nobody reads the lease: the mode «always» must not wake the processor 40 times a second.
+            let idle = desired.is_none() && child.is_none();
+            if last_desired != desired || (!idle && written.elapsed() >= Duration::from_millis(250)) {
                 if atomic_json(&lease, &json!({"mute":desired})).is_err() { std::thread::sleep(Duration::from_millis(100)); continue; }
                 written = Instant::now(); last_desired = desired;
             }
@@ -172,7 +174,7 @@ pub fn start() {
             let message = fs::read_to_string(runtime_dir().join("status")).unwrap_or_else(|_| if desired.is_some() { i18n::tr_ref("recording_mic.waiting").into() } else { String::new() });
             let changed = { let mut s = status().lock().unwrap(); let changed = *s != message; *s = message; changed };
             if changed { let _ = slint::invoke_from_event_loop(|| { crate::with_app(|a| a.push_settings()); }); }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(if idle { 250 } else { 25 }));
         }
     });
 }
@@ -191,6 +193,18 @@ fn set_mute(source: &str, muted: bool) -> io::Result<()> {
     pactl(&["set-source-mute", source, if muted { "1" } else { "0" }])?;
     if get_mute(source)? != muted { return Err(io::Error::other(i18n::tr_ref("recording_mic.mute_unconfirmed"))); } Ok(())
 }
+/// `pactl list short sources`: номер, имя, драйвер, формат, состояние через табуляцию.
+fn lists_source(list: &str, source: &str) -> bool {
+    list.lines().any(|l| l.split('\t').nth(1) == Some(source))
+}
+fn source_present(source: &str) -> io::Result<bool> { Ok(lists_source(&pactl(&["list", "short", "sources"])?, source)) }
+/// Возвращает прежний mute. `false` — микрофон отключён от Deck: вернуть сейчас нечего, повторять каждые 40 мс бессмысленно.
+fn restore_mute(source: &str, muted: bool) -> io::Result<bool> {
+    match set_mute(source, muted) {
+        Ok(()) => Ok(true),
+        Err(e) => if source_present(source)? { Err(e) } else { Ok(false) },
+    }
+}
 /// Отдельная user-служба переживает SIGKILL/UI restart; журнал восстанавливается после сбоя самого сторожа.
 pub fn guardian(args: &[String]) -> io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -207,14 +221,25 @@ pub fn guardian(args: &[String]) -> io::Result<()> {
     let mut source_checked = Instant::now() - Duration::from_secs(2);
     let mut mute_checked = Instant::now() - Duration::from_secs(2);
     let mut last_message = String::new();
+    // Отключённые микрофоны, которым ещё надо вернуть mute, когда они появятся снова.
+    let mut away: Vec<(String, bool)> = Vec::new();
+    let mut away_checked = Instant::now();
+    let mut idle_since = Instant::now();
     loop {
+        if !away.is_empty() && away_checked.elapsed() >= Duration::from_secs(2) {
+            away_checked = Instant::now();
+            away.retain(|(source, mute)| !(saved.as_ref().is_some_and(|(s, _)| s == source) || source_present(source).unwrap_or(false) && set_mute(source, *mute).is_ok()));
+        }
         let live = process_identity(pid).as_deref() == Some(&args[1]);
         let lease = std::path::Path::new(&args[2]);
         let fresh = fs::metadata(lease).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < Duration::from_secs(2));
         let request = if live && fresh { fs::read(lease).and_then(|b| lease_request(&b)).unwrap_or(Some(true)) } else if live { Some(true) } else { None };
         let result = (|| -> io::Result<()> {
             if request.is_none() {
-                if let Some((source, mute)) = &saved { set_mute(source, *mute)?; fs::remove_file(&journal)?; saved = None; applied = None; }
+                if let Some((source, mute)) = &saved {
+                    if !restore_mute(source, *mute)? { away.push((source.clone(), *mute)); }
+                    let _ = fs::remove_file(&journal); saved = None; applied = None;
+                }
                 return Ok(());
             }
             let source = if source_checked.elapsed() >= Duration::from_secs(1) || saved.is_none() {
@@ -222,10 +247,13 @@ pub fn guardian(args: &[String]) -> io::Result<()> {
             } else { saved.as_ref().unwrap().0.clone() };
             if source.is_empty() || source.ends_with(".monitor") { return Err(io::Error::other(i18n::tr_ref("recording_mic.source_not_found"))); }
             if saved.as_ref().is_some_and(|(old,_)| old != &source) {
-                let (old,mute) = saved.as_ref().unwrap(); set_mute(old,*mute)?; fs::remove_file(&journal)?; saved = None; applied = None;
+                let (old,mute) = saved.as_ref().unwrap();
+                if !restore_mute(old,*mute)? { away.push((old.clone(),*mute)); }
+                let _ = fs::remove_file(&journal); saved = None; applied = None;
             }
             if saved.is_none() {
-                let mute = get_mute(&source)?;
+                // Вернувшийся микрофон мог остаться заглушённым нами: его прежнее состояние известно.
+                let mute = match away.iter().position(|(s,_)| *s == source) { Some(i) => away.remove(i).1, None => get_mute(&source)? };
                 atomic_json(&journal, &json!({"source":source,"mute":mute}))?;
                 saved = Some((source.clone(), mute)); applied = None;
             }
@@ -235,13 +263,17 @@ pub fn guardian(args: &[String]) -> io::Result<()> {
             if mute_checked.elapsed() >= Duration::from_millis(500) { mute_checked = Instant::now(); }
             Ok(())
         })();
+        let failed = result.is_err();
         let message = match result {
             Ok(()) => match request { Some(true) => i18n::tr_ref("recording_mic.muted"), Some(false) => i18n::tr_ref("recording_mic.active"), None => i18n::tr_ref("recording_mic.restored") }.to_owned(),
-            Err(e) => { applied = None; if let Some((source,_)) = &saved { let _ = set_mute(source,true); } i18n::tr_args("recording_mic.control_error", &[("error", &e.to_string())]) },
+            Err(e) => { applied = None; if let (Some((source,_)), true) = (&saved, request.is_some()) { let _ = set_mute(source,true); } i18n::tr_args("recording_mic.control_error", &[("error", &e.to_string())]) },
         };
         if message != last_message { let _ = fs::write(dir.join("status"), &message); last_message = message; }
         if !live && saved.is_none() { let _ = fs::remove_file(lease); return Ok(()); }
-        std::thread::sleep(Duration::from_millis(40));
+        // Режим снова «всегда»: сторож не нужен, DeckShell запустит его при следующем включении.
+        if request.is_some() || saved.is_some() || !away.is_empty() { idle_since = Instant::now(); }
+        if idle_since.elapsed() >= Duration::from_secs(10) { return Ok(()); }
+        std::thread::sleep(Duration::from_millis(if failed { 500 } else { 40 }));
     }
 }
 
@@ -256,6 +288,11 @@ mod tests {
         assert!(!g.step("toggle",Some(false))); assert!(g.step("toggle",Some(true)));
         assert!(g.step("toggle",Some(true))); assert!(g.step("toggle",Some(false)));
         assert!(!g.step("toggle",Some(true))); assert!(!g.step("toggle",None));
+    }
+    #[test] fn unplugged_source_is_told_from_a_failed_command() {
+        let list = "52\talsa_input.pci.mic\tPipeWire\ts32le 2ch 48000Hz\tSUSPENDED\n61\talsa_input.usb.mic-2\tPipeWire\ts16le 1ch 48000Hz\tRUNNING";
+        assert!(lists_source(list, "alsa_input.pci.mic") && lists_source(list, "alsa_input.usb.mic-2"));
+        assert!(!lists_source(list, "alsa_input.usb.mic") && !lists_source("", "alsa_input.pci.mic"));
     }
     #[test] fn broken_lease_cannot_release_the_gate() {
         assert_eq!(lease_request(br#"{"mute":true}"#).unwrap(),Some(true));

@@ -51,7 +51,15 @@ fn cache_key(path: &Path, w: u32, h: u32) -> Result<String, String> {
 fn write_atomic(path: &Path, data: &[u8]) {
     if let Some(p) = path.parent() { let _ = fs::create_dir_all(p); }
     let tmp = path.with_extension(format!("tmp{}", std::process::id() as u64 ^ fnv(format!("{:?}", std::thread::current().id()).as_bytes())));
-    if fs::write(&tmp, data).is_ok() && fs::rename(&tmp, path).is_err() { let _ = fs::remove_file(&tmp); }
+    // a full disk leaves a partial file behind: remove it, or every retry makes the disk fuller
+    if fs::write(&tmp, data).is_err() || fs::rename(&tmp, path).is_err() { let _ = fs::remove_file(&tmp); }
+}
+
+/// `prune_dir` deletes the files with the oldest mtime: a cache hit makes the file young again (at most one write per day).
+fn mark_used(path: &Path) {
+    let Ok(f) = fs::OpenOptions::new().append(true).open(path) else { return };
+    let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 86_400);
+    if old { let _ = f.set_modified(std::time::SystemTime::now()); }
 }
 
 // ---------------------------------------------------------------- resizing
@@ -87,7 +95,7 @@ const THUMB_MAGIC: &[u8; 4] = b"DST1";
 pub fn load_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Frame, String> {
     let key = cache_key(path, max_w, max_h)?;
     let cpath = cache_root().join("thumbs").join(format!("{key}.bin"));
-    if let Some(f) = read_thumb(&cpath) { return Ok(f); }
+    if let Some(f) = read_thumb(&cpath) { mark_used(&cpath); return Ok(f); }
     let img = open_sniffed(path)?;
     let (w, h) = img.dimensions();
     let (nw, nh, buf) = resize_rgba(img.into_raw(), w, h, max_w, max_h, &mut fir::Resizer::new())?;
@@ -97,6 +105,7 @@ pub fn load_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Frame, Stri
     out.extend_from_slice(&nh.to_le_bytes());
     out.extend_from_slice(THUMB_MAGIC);
     write_atomic(&cpath, &out);
+    prune_dir(&cpath, THUMB_CACHE_BYTES);
     Ok(Frame { width: nw, height: nh, rgba: Arc::new(buf), delay_ms: 0 })
 }
 
@@ -121,7 +130,7 @@ const ANIM_MAGIC: &[u8; 4] = b"DSA1";
 pub fn load_animation(path: &Path, max_w: u32, max_h: u32) -> Result<Animation, String> {
     let key = cache_key(path, max_w, max_h)?;
     let cpath = cache_root().join("anim").join(format!("{key}.bin"));
-    if let Some(a) = read_anim(&cpath) { return Ok(a); }
+    if let Some(a) = read_anim(&cpath) { mark_used(&cpath); return Ok(a); }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let anim = match ext.as_str() {
         "webm" | "mp4" | "mkv" | "mov" | "m4v" | "avi" => decode_video(path, max_w, max_h)?,
@@ -222,8 +231,9 @@ fn probe_size(ff: &Path, path: &Path) -> Result<(u32, u32), String> {
 
 /// Decodes a video / animated WebP through ffmpeg at the SOURCE timing (no fps filter, `-fps_mode passthrough`): per-frame
 /// delays come from the `showinfo` pts, so VFR sources and 30/50/60 fps files play at their real speed. Returns
-/// (width, height, [(rgba, delay_ms)]). Blocking; a watchdog kills a stuck ffmpeg after 60 s.
-fn ffmpeg_frames(path: &Path, mw: u32, mh: u32, max_secs: u64, max_frames: usize) -> Result<(u32, u32, Vec<(Vec<u8>, u32)>), String> {
+/// (width, height, [(keep(rgba), delay_ms)]); `keep` sees each frame as it arrives, so a caller that packs them never holds all raw
+/// frames (300 hero frames are 1 GB). Blocking; a watchdog kills a stuck ffmpeg after 60 s.
+fn ffmpeg_frames<T>(path: &Path, mw: u32, mh: u32, max_secs: u64, max_frames: usize, mut keep: impl FnMut(Vec<u8>) -> T) -> Result<(u32, u32, Vec<(T, u32)>), String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let ff = find_ffmpeg().ok_or_else(|| "ffmpeg not found".to_string())?;
     let (sw, sh) = probe_size(&ff, path)?;
@@ -256,11 +266,11 @@ fn ffmpeg_frames(path: &Path, mw: u32, mh: u32, max_secs: u64, max_frames: usize
             .filter_map(|l| l.split("pts_time:").nth(1)?.split_whitespace().next()?.parse::<f64>().ok()).collect::<Vec<f64>>()
     });
     let fsz = (w * h * 4) as usize;
-    let mut bufs: Vec<Vec<u8>> = Vec::new();
+    let mut bufs: Vec<T> = Vec::new();
     loop {
         let mut buf = vec![0u8; fsz];
         if out.read_exact(&mut buf).is_err() { break; }
-        bufs.push(buf);
+        bufs.push(keep(buf));
         if bufs.len() >= max_frames { break; }
     }
     drop(out);
@@ -280,7 +290,7 @@ fn ffmpeg_frames(path: &Path, mw: u32, mh: u32, max_secs: u64, max_frames: usize
 }
 
 fn decode_video(path: &Path, mw: u32, mh: u32) -> Result<Animation, String> {
-    let (width, height, raw) = ffmpeg_frames(path, mw, mh, MAX_SECS, MAX_FRAMES)?;
+    let (width, height, raw) = ffmpeg_frames(path, mw, mh, MAX_SECS, MAX_FRAMES, |b| b)?;
     Ok(Animation { frames: raw.into_iter().map(|(b, d)| Frame { width, height, rgba: Arc::new(b), delay_ms: d }).collect() })
 }
 
@@ -334,11 +344,12 @@ fn read_anim(p: &Path) -> Option<Animation> {
     let u = |pos: &mut usize| -> Option<u32> {
         let x = u32::from_le_bytes(v.get(*pos..*pos + 4)?.try_into().ok()?); *pos += 4; Some(x)
     };
-    let mut frames = Vec::with_capacity(n);
+    let mut frames = Vec::with_capacity(n.min(MAX_FRAMES)); // the count comes from the file: it may be garbage
     for _ in 0..n {
         let (w, h, d, raw, cl) = (u(&mut pos)?, u(&mut pos)?, u(&mut pos)?, u(&mut pos)? as usize, u(&mut pos)? as usize);
         let c = v.get(pos..pos + cl)?; pos += cl;
-        if raw != (w as usize) * (h as usize) * 4 { return None; }
+        // lz4 packs at most 255:1, so a larger claim is a damaged file, not a reason to allocate gigabytes
+        if raw != (w as usize) * (h as usize) * 4 || raw / 256 > cl { return None; }
         let mut buf = vec![0u8; raw];
         if lz4_flex::block::decompress_into(c, &mut buf).ok()? != raw { return None; }
         frames.push(Frame { width: w, height: h, rgba: Arc::new(buf), delay_ms: d });
@@ -354,6 +365,7 @@ const CLIP_MAX_MS: u64 = 30_000;
 const CLIP_MAX_FRAMES: usize = 300;
 const CLIP_CACHE_BYTES: u64 = 512 << 20;
 const ANIM_CACHE_BYTES: u64 = 512 << 20;
+const THUMB_CACHE_BYTES: u64 = 512 << 20;
 
 /// A decimated, downscaled animated image kept on disk (lz4 per frame, random access). Playback keeps ONE frame in memory:
 /// animated hero banners are 1920x620 with hundreds of frames, far beyond the RAM budget of `Animation`.
@@ -399,13 +411,13 @@ fn scan_clip(file: &Path) -> Option<Clip> {
     if &h[..4] != CLIP_MAGIC { return None; }
     let u = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
     let (n, w, hh) = (u(&h[4..8]) as usize, u(&h[8..12]), u(&h[12..16]));
-    let mut entries = Vec::with_capacity(n);
+    let mut entries = Vec::with_capacity(n.min(CLIP_MAX_FRAMES));
     let mut pos = 16u64;
     for _ in 0..n {
         let mut e = [0u8; 12];
         f.read_exact(&mut e).ok()?;
         let (delay, raw, cl) = (u(&e[0..4]), u(&e[4..8]), u(&e[8..12]));
-        if raw as u64 != w as u64 * hh as u64 * 4 { return None; }
+        if raw as u64 != w as u64 * hh as u64 * 4 || raw / 256 > cl { return None; }
         entries.push((pos + 12, delay, raw, cl));
         pos += 12 + cl as u64;
         f.seek(SeekFrom::Start(pos)).ok()?;
@@ -422,20 +434,19 @@ fn scan_clip(file: &Path) -> Option<Clip> {
 pub fn open_clip(path: &Path, max_w: u32, max_h: u32, min_ms: u32) -> Result<Clip, String> {
     let key = cache_key(path, max_w, max_h ^ (min_ms << 16))?;
     let cpath = cache_root().join("clips").join(format!("{key}.bin"));
-    if let Some(c) = scan_clip(&cpath) { return Ok(c); }
+    if let Some(c) = scan_clip(&cpath) { mark_used(&cpath); return Ok(c); }
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if matches!(ext.as_str(), "webm" | "mp4" | "mkv" | "mov" | "m4v" | "avi") {
         // video preview (SteamGridDB thumbs): ffmpeg at source timing, kept frames re-timed by the same >= min_ms rule
-        let (w, h, raw) = ffmpeg_frames(path, max_w, max_h, CLIP_MAX_MS / 1000, CLIP_MAX_FRAMES)?;
+        let (w, h, raw) = ffmpeg_frames(path, max_w, max_h, CLIP_MAX_MS / 1000, CLIP_MAX_FRAMES, |b| (b.len() as u32, lz4_flex::block::compress(&b)))?;
         let mut body: Vec<u8> = Vec::new();
         let (mut count, mut acc) = (0u32, 0u32);
-        for (buf, d) in &raw {
+        for ((raw_len, c), d) in &raw {
             acc += d;
             if acc + 5 >= min_ms {
-                let c = lz4_flex::block::compress(buf);
-                for v in [acc, buf.len() as u32, c.len() as u32] { body.extend_from_slice(&v.to_le_bytes()); }
-                body.extend_from_slice(&c);
+                for v in [acc, *raw_len, c.len() as u32] { body.extend_from_slice(&v.to_le_bytes()); }
+                body.extend_from_slice(c);
                 count += 1;
                 acc = 0;
             }
@@ -647,6 +658,35 @@ mod tests {
         let b = load_thumbnail(&p, 20, 20).unwrap();
         assert_eq!(a.rgba, b.rgba);
         assert_eq!(b.rgba.len(), 13 * 20 * 4);
+    }
+
+    #[test]
+    fn a_damaged_cache_file_is_rebuilt_not_trusted() {
+        let d = setup("damaged");
+        // header that promises 4 billion frames / a 16 GB frame
+        let mut bad = ANIM_MAGIC.to_vec();
+        bad.extend_from_slice(&u32::MAX.to_le_bytes());
+        for v in [32768u32, 32768, 40, 0, 4, 0] { bad.extend_from_slice(&v.to_le_bytes()); }
+        fs::write(d.join("a.bin"), &bad).unwrap();
+        assert!(read_anim(&d.join("a.bin")).is_none());
+        let mut bad = CLIP_MAGIC.to_vec();
+        for v in [u32::MAX, 20000, 20000, 40, 1_600_000_000, 4, 0] { bad.extend_from_slice(&v.to_le_bytes()); }
+        fs::write(d.join("c.bin"), &bad).unwrap();
+        assert!(scan_clip(&d.join("c.bin")).is_none());
+    }
+
+    #[test]
+    fn used_cache_files_outlive_unused_ones() {
+        let d = setup("prune").join("only-here");
+        fs::create_dir_all(&d).unwrap();
+        let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86_400);
+        for n in ["old", "used", "new"] {
+            fs::write(d.join(n), vec![0u8; 1000]).unwrap();
+            if n != "new" { fs::File::options().append(true).open(d.join(n)).unwrap().set_modified(week_ago).unwrap(); }
+        }
+        mark_used(&d.join("used"));
+        prune_dir(&d.join("new"), 2500);
+        assert!(!d.join("old").exists() && d.join("used").exists() && d.join("new").exists());
     }
 
     #[test]

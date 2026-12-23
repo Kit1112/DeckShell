@@ -135,6 +135,56 @@ pub struct ImportReport {
     pub no_space: bool,
 }
 
+/// Copy of the plugin's downloaded videos into DeckShell's own directory.
+pub struct ImportJob {
+    from: PathBuf,
+    to: PathBuf,
+    hidden: Vec<String>,
+}
+
+impl ImportJob {
+    fn ids(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&self.from).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".webm").map(String::from)).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    pub fn copy(&self, free_space: &dyn Fn(&Path) -> Option<u64>) -> ImportReport {
+        let mut rep = ImportReport::default();
+        for id in self.ids() {
+            if self.hidden.contains(&id) {
+                rep.skipped += 1;
+                continue;
+            }
+            let src = self.from.join(format!("{id}.webm"));
+            let dest = self.to.join(format!("{id}.webm"));
+            if dest.is_file() {
+                rep.present += 1;
+                continue;
+            }
+            let len = src.metadata().map(|m| m.len()).unwrap_or(0);
+            let _ = std::fs::create_dir_all(&self.to);
+            if free_space(&self.to).is_some_and(|f| f < len + (64 << 20)) {
+                rep.no_space = true;
+                break;
+            }
+            let tmp = dest.with_extension("webm.part");
+            match std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dest)) {
+                Ok(()) => {
+                    rep.copied += 1;
+                    rep.bytes += len;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    eprintln!("[anim] import {id}: {e}");
+                    rep.failed += 1;
+                }
+            }
+        }
+        rep
+    }
+}
+
 pub struct Config {
     pub v: Map<String, Value>,
     pub dirs: Dirs,
@@ -753,48 +803,29 @@ impl Config {
 
     /// Copy the plugin's downloaded files into DeckShell's own folder and take over their catalog metadata, so they stay
     /// when the plugin is removed. Existing own files are kept; nothing in `~/homebrew` is changed. Settings are not touched.
+    #[cfg(test)]
     pub fn import_files(&mut self, free_space: &dyn Fn(&Path) -> Option<u64>) -> ImportReport {
-        let mut rep = ImportReport::default();
+        let rep = self.import_job().copy(free_space);
+        self.adopt_imported();
+        rep
+    }
+
+    /// The slow half of the import, detached from the configuration so that a worker thread can run it (the plugin's videos can
+    /// be hundreds of MB). `adopt_imported` adds the copied files to the list afterwards.
+    pub fn import_job(&self) -> ImportJob {
+        ImportJob { from: self.dirs.plugin_data.join("downloads"), to: self.dirs.own.join("downloads"), hidden: self.id_list("hidden") }
+    }
+
+    pub fn adopt_imported(&mut self) {
         let plugin_meta: Vec<Value> = std::fs::read(&self.dirs.plugin_config)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v.get("downloads").and_then(|d| d.as_array()).cloned())
             .unwrap_or_default();
-        let dir = self.dirs.plugin_data.join("downloads");
-        let mut names: Vec<String> = std::fs::read_dir(&dir).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect()).unwrap_or_default();
-        names.sort();
-        let dest_dir = self.dirs.own.join("downloads");
-        let hidden = self.id_list("hidden");
-        for n in names {
-            let Some(id) = n.strip_suffix(".webm").map(String::from) else { continue };
-            if hidden.contains(&id) {
-                rep.skipped += 1;
+        let job = self.import_job();
+        for id in job.ids() {
+            if job.hidden.contains(&id) || !self.own_download(&id).is_file() {
                 continue;
-            }
-            let src = dir.join(&n);
-            let dest = self.own_download(&id);
-            if !dest.is_file() {
-                let len = src.metadata().map(|m| m.len()).unwrap_or(0);
-                let _ = std::fs::create_dir_all(&dest_dir);
-                if free_space(&dest_dir).is_some_and(|f| f < len + (64 << 20)) {
-                    rep.no_space = true;
-                    break;
-                }
-                let tmp = dest.with_extension("webm.part");
-                match std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dest)) {
-                    Ok(()) => {
-                        rep.copied += 1;
-                        rep.bytes += len;
-                    }
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&tmp);
-                        eprintln!("[anim] import {id}: {e}");
-                        rep.failed += 1;
-                        continue;
-                    }
-                }
-            } else {
-                rep.present += 1;
             }
             let current = self.entry(&id);
             let stub = current.as_ref().map(|c| str_of(c, "author").is_empty() && str_of(c, "name") == id).unwrap_or(true);
@@ -805,7 +836,6 @@ impl Config {
                 self.add_download(meta);
             }
         }
-        rep
     }
 
     /// Take over the plugin's choices (slots, shuffle mode, exclusions, IPv4); lists and DeckShell knobs stay as they are.

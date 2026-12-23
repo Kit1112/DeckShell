@@ -142,7 +142,8 @@ export component SortMenu inherits Rectangle {
         labels: LibraryState.menu-labels; flags: LibraryState.menu-flags; focused-idx: LibraryState.menu-focus; current: LibraryState.menu-current; title: LibraryState.menu-title;
         opacity: LibraryState.sort-open ? 1 : 0;
         transform-scale: LibraryState.sort-open ? 1.0 : 0.95;
-        animate opacity, transform-scale { duration: Tokens.dur-modal; easing: Tokens.ease-hero; }
+        animate opacity { duration: Tokens.dur-modal; easing: Tokens.ease-hero; }
+        animate transform-scale { duration: Shell.reduce-motion ? 0ms : Tokens.dur-modal; easing: Tokens.ease-hero; }
         visible: self.opacity > 0.01;
         role: LibraryState.menu-role; pad-top: LibraryState.menu-pad-top; pad-bottom: LibraryState.menu-pad-bottom;
         activated(i) => { LibraryState.menu-picked(i); }

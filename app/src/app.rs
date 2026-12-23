@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
 use steam_data::{Game, GameKind, Library};
 
 use crate::actions::{self, Act};
@@ -953,6 +953,19 @@ impl App {
         }
     }
 
+    /// The loader's queue was full and gave up a request: forget it, so that the picture is requested again when it is shown next.
+    pub fn on_load_dropped(&mut self, lost: crate::loader::Lost) {
+        use crate::loader::Lost;
+        match lost {
+            Lost::Still(id, kind) => { self.requested.remove(&(id, kind)); }
+            Lost::Anim(id) => { self.anim_requested.remove(&id); }
+            Lost::Clip(id, kind) => {
+                let slot = self.clip_slot(kind);
+                if slot.req == Some(id) { slot.req = None; }
+            }
+        }
+    }
+
     fn refresh_card(&mut self, id: u32) {
         let Some(&gi) = self.gidx.get(&id) else { return };
         self.refresh_lib_card(id, gi);
@@ -1140,7 +1153,7 @@ impl App {
         let route = self.router.current().clone();
         eprintln!("[deckshell] route {}", route.path());
         self.ui().global::<Shell>().set_page(route.page());
-        self.dl.timer.stop();
+        self.dl_device_leave();
         if !matches!(route, Route::Settings(_)) {
             self.controller_render();
             crate::screens::settings::controller_devices::leave(self);
@@ -1772,7 +1785,7 @@ impl App {
             Route::Downloads => {
                 // как в стоке: A на герое — «Приостановить загрузку» / «Продолжить загрузку»
                 let on_hero = self.dl.lines.get(self.dl.focus).is_some_and(|l| l.kind == 1) && self.dl.col == 1;
-                let paused = self.live.downloads.as_ref().and_then(|d| d.overview.paused) == Some(true);
+                let paused = self.dl_shown().and_then(|d| d.overview.paused) == Some(true);
                 let a_label = match (on_hero, paused) {
                     (true, true) => crate::screens::stock_hint("#Downloads_Resume_Tooltip", "downloads.resume_download"),
                     (true, false) => crate::screens::stock_hint("#Downloads_Pause_Tooltip", "downloads.pause_download"),
@@ -1802,6 +1815,16 @@ impl App {
     // cards whose still is resident), at most ANIM_MAX players, 200x300 frames decoded once by the loader and kept in anim_cache.
     const ANIM_MAX: usize = 12;
     const ANIM_BYTES: usize = 32 << 20;
+
+    /// Steam's "Reduce motion". The idle waves stop where they mean "no effect".
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        let ui = self.ui();
+        let sh = ui.global::<Shell>();
+        if sh.get_reduce_motion() == on { return; }
+        sh.set_reduce_motion(on);
+        sh.set_pulse(1.0);
+        sh.set_kb(1.0);
+    }
 
     pub fn focus_changed(&mut self, id: Option<u32>) {
         if matches!(self.router.current(), Route::Home) && self.focus_game != id {
@@ -1967,7 +1990,7 @@ impl App {
         self.kb_tick = self.kb_tick.wrapping_add(1);
         let clip_playing = self.hero_clips.play.is_some() || self.logo_clips.play.is_some();
         let step = !due.is_empty() || hero_due || logo_due || (self.anim_play.is_empty() && !clip_playing && self.kb_tick % 5 == 0);
-        if focused_cards && step && sh.get_kenburns() {
+        if focused_cards && step && sh.get_kenburns() && !sh.get_reduce_motion() {
             // 1.0 -> 0.4 -> 1.0, ease-in-out, 600ms half period (CSS alternate)
             let elapsed = self.pulse_t0.elapsed().as_millis();
             let elapsed = if page == 0 { elapsed.saturating_sub(400) } else { elapsed };

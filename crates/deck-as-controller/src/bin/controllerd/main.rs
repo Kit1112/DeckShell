@@ -141,7 +141,8 @@ impl Client {
     fn accept(listener: &UnixListener, uid: libc::uid_t) -> io::Result<Option<Self>> {
         let stream = match listener.accept() {
             Ok((s, _)) => s,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            // a client that gave up while it was queued is not a reason to end the service
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted) => return Ok(None),
             Err(e) => return Err(e),
         };
         let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };

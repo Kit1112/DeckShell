@@ -148,10 +148,18 @@ pub fn init() {
                 bank.insert(s, b.into());
             }
         }
-        let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
-            eprintln!("[deckshell] no audio output");
-            return;
+        // Gaming Mode may start us before PipeWire answers: keep trying, or the whole session would stay silent.
+        let mut wait = 1;
+        let stream = loop {
+            match rodio::OutputStreamBuilder::open_default_stream() {
+                Ok(stream) => break stream,
+                Err(e) if wait == 1 => eprintln!("[deckshell] no audio output yet: {e}"),
+                Err(_) => {}
+            }
+            std::thread::sleep(Duration::from_secs(wait));
+            wait = (wait * 2).min(30);
         };
+        while rx.try_recv().is_ok() {} // sounds of the silent time
         let _ = MIXER.set(stream.mixer().clone());
         let mut blocked_until = Instant::now();
         while let Ok(first) = rx.recv() {
@@ -185,7 +193,12 @@ pub fn init() {
     });
 }
 
+static UI_SOUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Steam's "Enable UI sounds".
+pub fn set_ui_sounds(on: bool) { UI_SOUNDS.store(on, std::sync::atomic::Ordering::Relaxed); }
+
 pub fn play(s: Snd) {
+    if !UI_SOUNDS.load(std::sync::atomic::Ordering::Relaxed) { return; }
     if let Some(tx) = TX.get() {
         let _ = tx.send(s);
     }

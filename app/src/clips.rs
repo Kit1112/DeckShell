@@ -121,6 +121,16 @@ mod tests {
         app.on_clip(77, crate::loader::Kind::Logo, Some(clip));
         assert!(app.logo_clips.play.is_some(), "a clip that arrives while the page is shown plays");
 
+        app.logo_clips.play = None;
+        app.logo_sync();
+        assert_eq!(app.logo_clips.req, Some(77));
+        app.on_load_dropped(crate::loader::Lost::Clip(77, crate::loader::Kind::Logo));
+        app.logo_sync();
+        assert_eq!(app.logo_clips.req, Some(77), "a request lost in a full queue is made again");
+        app.requested.insert((77, crate::loader::Kind::Hero));
+        app.on_load_dropped(crate::loader::Lost::Still(77, crate::loader::Kind::Hero));
+        assert!(!app.requested.contains(&(77, crate::loader::Kind::Hero)));
+
         app.router.back();
         app.logo_sync();
         assert!(app.logo_clips.play.is_none(), "leaving the page stops the logo clip");

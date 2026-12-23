@@ -30,6 +30,8 @@ fi
 # belt and braces: the hook must be gone even if the manifest is lost
 if [ -e "$DROPIN" ] && grep -q deckshell-managed "$DROPIN"; then rm -f "$DROPIN"; log "removed $DROPIN (no manifest entry)"; fi
 rmdir "$DROPDIR" 2>/dev/null || true
+UHOME="$(getent passwd "$U" | cut -d: -f6)"; CEF="$UHOME/.local/share/deckshell/cef-debugging.ours"
+if [ -n "$UHOME" ] && [ -e "$CEF" ]; then rm -f "$UHOME/.local/share/Steam/.cef-enable-remote-debugging" "$CEF"; log "closed Steam's local interface"; fi
 rm -rf "$VAR/session" "$VAR/bin" "$VAR/lib" "$MAN"
 if [ "$PURGE" = 1 ]; then rm -rf "$ETC" "$VAR"; log "purged $ETC $VAR"
 else rmdir "$VAR/backup" "$VAR" 2>/dev/null || true; fi

@@ -44,6 +44,7 @@
     CreateGroupDialog: ['CreateChatDialog', v => fn(v) && v.length >= 3 && src(v).startsWith('function') && src(v).includes('CreateChatDialog')],
     // (controllerType, vendorId, productId) => default stick deadzone
     ControllerDeadzone: ['829', v => fn(v) && v.length === 3 && /==\s*829/.test(src(v)) && /return\s*(8192|8e3)/.test(src(v))],
+    KeyboardSettings: ['SetHapticSettings', v => obj(v) && fn(v.SetHapticSettings) && fn(v.GetKeyboardLayoutSettings)],
     HardwareUpdate: service('HardwareUpdate.CheckForUpdates#1'),
     WorkshopVote: text('Invalid direction', 'sharedfiles/', 'voteup'),
     GameID: ['BIsShortcut', v => proto(v, 'ConvertTo64BitString') && proto(v, 'BIsShortcut')],

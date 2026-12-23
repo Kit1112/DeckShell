@@ -44,6 +44,13 @@ fn notches(it: &Item) -> Vec<String> {
     it.nodes.iter().find(|n: &&Node| n.desc.starts_with("button")).map(|n| n.label.split_whitespace().map(str::to_string).collect()).unwrap_or_default()
 }
 
+/// TabMaster keeps the tabs per Steam account; without a match a single stored account is the one.
+fn tabmaster_tabs(settings: &Value, account: Option<u32>) -> Value {
+    let Some(users) = settings["usersDict"].as_object() else { return Value::Null };
+    let user = account.and_then(|id| users.get(&id.to_string())).or_else(|| users.values().next().filter(|_| users.len() == 1));
+    user.map_or(Value::Null, |u| u["tabs"].clone())
+}
+
 pub fn load(plugin: &str, items: &[Item]) -> Loaded {
     let mut l = Loaded::default();
     let mut rpc = Rpc::connect();
@@ -136,7 +143,8 @@ pub fn load(plugin: &str, items: &[Item]) -> Loaded {
         }
         "TabMaster" => {
             let s = read_json("settings/TabMaster/settings.json");
-            let tabs = s["usersDict"]["1000000001"]["tabs"].clone();
+            let account = steam_data::default_root().and_then(|r| steam_data::load(&r).ok()).and_then(|l| l.active_user);
+            let tabs = tabmaster_tabs(&s, account);
             let id_of = |l: &str| match l {
                 "All Games" => "AllGames",
                 "Great On Deck" => "GreatOnDeck",
@@ -243,5 +251,20 @@ pub fn apply(plugin: &str, it: &Item, data: &Value, ch: Change) -> String {
         Some(Ok(_)) => format!("{p}.{m} ok"),
         Some(Err(e)) => format!("{p}.{m} failed: {}", e.chars().take(60).collect::<String>()),
         None => "Decky Loader backend offline".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabmaster_reads_the_tabs_of_the_signed_in_account() {
+        let two = json!({"usersDict": {"11": {"tabs": {"a": 1}}, "22": {"tabs": {"b": 2}}}});
+        assert_eq!(tabmaster_tabs(&two, Some(22)), json!({"b": 2}));
+        assert_eq!(tabmaster_tabs(&two, Some(33)), Value::Null, "another account's tabs are not shown");
+        let one = json!({"usersDict": {"11": {"tabs": {"a": 1}}}});
+        assert_eq!(tabmaster_tabs(&one, None), json!({"a": 1}));
+        assert_eq!(tabmaster_tabs(&json!({}), Some(11)), Value::Null);
     }
 }

@@ -64,15 +64,15 @@ export component GHomeTile inherits Rectangle {
             sc: 1.02; sh-dx: 0px; sh-dy: 19.2px; sh-blur: 28.8px; sh-col: #00000080;
             dim-a: 0; dim-col: #000000; ring-grow: 0px; ring-a: 1; pm: root.ambient ? 1 : 0;
             in {
-                animate sc { duration: 300ms; easing: cubic-bezier(0.16, 0.86, 0.43, 0.99); }
+                animate sc { duration: Shell.reduce-motion ? 0ms : 300ms; easing: cubic-bezier(0.16, 0.86, 0.43, 0.99); }
                 
                 
-                animate ring-grow { duration: 400ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+                animate ring-grow { duration: Shell.reduce-motion ? 0ms : 400ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
                 animate ring-a { duration: 400ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
                 // The shared pulse clock supplies the CSS delay and restarts on Home focus changes.
             }
             out {
-                animate sc { duration: 400ms; easing: cubic-bezier(0, 0.73, 0.48, 1); }
+                animate sc { duration: Shell.reduce-motion ? 0ms : 400ms; easing: cubic-bezier(0, 0.73, 0.48, 1); }
                 animate sh-dx, sh-dy, sh-blur, sh-col { duration: 400ms; easing: cubic-bezier(0, 0.73, 0.48, 1); }
                 animate dim-a, dim-col { duration: 400ms; easing: cubic-bezier(0, 0.73, 0.48, 1); }
             }
@@ -140,14 +140,14 @@ export component GHomeRecents inherits Rectangle {
     if root.model.length > 0: GHomeLibTile {
         x: 698.93px + (root.model.length - 1) * 219px - root.scroll-x;
         y: 127.5px;
-        animate x { duration: 135ms; easing: cubic-bezier(0.42, 0, 0.58, 1); }
+        animate x { duration: Shell.reduce-motion ? 0ms : 135ms; easing: cubic-bezier(0.42, 0, 0.58, 1); }
         label: root.lib-label; focused: root.active && root.idx == root.model.length;
         tapped => { root.activated(root.model.length); }
     }
     for c[i] in root.model: GHomeTile {
         x: (i == 0 ? 35.87px : 698.93px + (i - 1) * 219px) - root.scroll-x;
         y: 127.5px;
-        animate x { duration: 135ms; easing: cubic-bezier(0.42, 0, 0.58, 1); }
+        animate x { duration: Shell.reduce-motion ? 0ms : 135ms; easing: cubic-bezier(0.42, 0, 0.58, 1); }
         art: (c.id == root.anim-id) ? root.anim-image : c.img;
         has-art: c.has-img || c.id == root.anim-id;
         wide-art: c.wide; has-wide: c.has-wide; name: c.name;

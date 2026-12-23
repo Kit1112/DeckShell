@@ -23,6 +23,6 @@
     "throttle_rate": 8000, "rate_bits": false, "restrict": true, "restrict_start": 1, "restrict_end": 5,
     "while_running": false, "throttle_streaming": true, "update_behavior": 3, "peer_content": 1, "region": 38,
     "hours": [[0, "00:00"], [1, "01:00"], [5, "05:00"]],
-    "regions": [[38, "Poland - Katowice"], [5, "Germany - Frankfurt"]]
+    "regions": [[38, "Poland - Warsaw"], [5, "Germany - Frankfurt"]]
   }
 }
