@@ -3,32 +3,56 @@ use std::process::Command;
 
 fn main() {
     let extractor = "../tools/extract-assets";
-    // The Steam UI bundle is NOT shipped in this repository: it is read from the local Steam install
-    // (DECKSHELL_STEAM, default ~/.local/share/Steam) or from DECKSHELL_SP_JS.
-    let steam_root = std::env::var_os("DECKSHELL_STEAM").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").expect("set DECKSHELL_STEAM to a local Steam install")).join(".local/share/Steam")
-    });
-    let bundle_path = std::env::var_os("DECKSHELL_SP_JS").map(PathBuf::from).unwrap_or_else(|| steam_root.join("steamui/sp.js"));
-    let bundle = bundle_path.to_str().expect("non-UTF-8 path");
-    println!("cargo:rerun-if-env-changed=DECKSHELL_SP_JS");
     for file in ["internet.mjs", "lib.mjs", "sandbox.mjs"] {
         println!("cargo:rerun-if-changed={extractor}/{file}");
     }
-    println!("cargo:rerun-if-changed={bundle}");
+    println!("cargo:rerun-if-env-changed=DECKSHELL_SP_JS");
+    println!("cargo:rerun-if-changed=src/assets.rs");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let status = Command::new("node")
-        .arg(format!("{extractor}/internet.mjs"))
-        .arg(bundle)
-        .arg(&out)
-        .status()
-        .expect("Node.js is required to extract the Internet SVGs from the Steam UI bundle");
-    assert!(status.success(), "Steam Internet SVG extraction failed");
+    interface_svgs(extractor, &out);
     cache_controller_glyphs(&out);
 
     let cfg = slint_build::CompilerConfiguration::new()
         .with_style("fluent-dark".into())
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/appwindow.slint", cfg).unwrap();
+}
+
+/// The settings and controller SVGs, never kept in Git. Sources, in order: a webpack Steam bundle (`DECKSHELL_SP_JS`, the
+/// development copy, the local client), the asset pack, and blanks: Steam clients from Dec 2026 have no such bundle, and
+/// the build must not depend on which client is installed.
+fn interface_svgs(extractor: &str, out: &Path) {
+    let steam = std::env::var_os("DECKSHELL_STEAM").map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share/Steam")));
+    let bundle = std::env::var_os("DECKSHELL_SP_JS").map(PathBuf::from).into_iter()
+        .chain([PathBuf::from("../tools/cdp/build/src/sp.js")])
+        .chain(steam.map(|s| s.join("steamui/sp.js")))
+        .find(|p| p.is_file());
+    if let Some(bundle) = bundle {
+        println!("cargo:rerun-if-changed={}", bundle.display());
+        let status = Command::new("node").arg(format!("{extractor}/internet.mjs")).arg(&bundle).arg(out).status()
+            .expect("Node.js is required to extract the interface SVGs from the Steam UI bundle");
+        assert!(status.success(), "Steam interface SVG extraction failed");
+        return;
+    }
+    let pack = std::env::var_os("DECKSHELL_ASSET_PACK").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("../tools/cdp/build/asset-pack")).join("svgs");
+    let source = std::fs::read_to_string("src/assets.rs").unwrap();
+    let mut missing = 0;
+    for list in source.split("bundled_svgs![").skip(1) {
+        for line in list[..list.find("];").unwrap()].lines().filter(|l| !l.trim_start().starts_with("//")) {
+            for name in line.split('"').skip(1).step_by(2) {
+                let svg = std::fs::read_to_string(pack.join(format!("{name}.svg"))).unwrap_or_else(|_| {
+                    missing += 1;
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"></svg>"#.into()
+                });
+                std::fs::write(out.join(format!("{name}.svg")), svg).unwrap();
+            }
+        }
+    }
+    if missing > 0 {
+        println!("cargo:warning={missing} interface icons are blank: no Steam bundle and no asset pack (tools/extract-assets/make-pack.sh)");
+    }
 }
 
 fn cache_controller_glyphs(out: &Path) {

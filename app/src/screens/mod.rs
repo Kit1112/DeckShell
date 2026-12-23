@@ -43,6 +43,7 @@ pub mod search;
 pub mod settings;
 pub mod deck_as_controller;
 pub mod steam_menu;
+pub mod updates_page;
 
 #[path = "../hotkeys/mod.rs"]
 pub mod hotkeys;

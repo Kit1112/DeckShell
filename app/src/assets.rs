@@ -54,7 +54,7 @@ const RASTER_NAMES: &[&str] = &[
     "Battery.5", "Battery.20", "Battery.50", "Battery.80", "Battery.100", "VolumeMuted", "AudioVolumeIcon", "Microphone", "Brightness", "Settings", "Globe",
     // QAM Friends tabs and header buttons (Steam asset names; the cache keys are case-sensitive)
     "Star", "Friends", "Groups", "Recent", "PendingInvites", "AddFriend", "CreateGroup", "HardDrive",
-    "Video", "Screenshot", "Achievement", "SteamLogo", "SteamControllerHollow", "ThumbsUp", "Clock", "SteamDeck", "Display", "Keyboard", "CustomizeSteamDeck", "Accessibility", "Notifications",
+    "Video", "Screenshot", "Achievement", "SteamLogo", "SteamControllerHollow", "ThumbsUp", "Clock", "SteamDeck", "Display", "Keyboard", "CustomizeSteamDeck", "Accessibility", "Notifications", "Update",
 ];
 pub const CONTROLLER_MODE_ICONS: &[&str] = &[
     "Mouse", "GuideButton", "SteamInputModeScroll2D", "SteamInputModeScrollWheel",
@@ -101,7 +101,7 @@ const INTERNET_SVGS: &[(&str, &str)] = bundled_svgs![
 /// Stock settings rail icon (asset name) for a page id: the `icon:` of each `#Settings_Page_*` entry in sp.js.
 pub fn settings_rail_icon(page: &str) -> Option<&'static str> {
     Some(match page.to_ascii_lowercase().as_str() {
-        "system" => "Rail-SteamDeck", "internet" => "WirelessNetwork-4", "storage" => "Rail-HardDrive", "bluetooth" => "Rail-Bluetooth",
+        "system" => "Rail-SteamDeck", "updates" => "Update", "internet" => "WirelessNetwork-4", "storage" => "Rail-HardDrive", "bluetooth" => "Rail-Bluetooth",
         "display" | "interface" => "Rail-Display", "power" => "Rail-Lightning", "audio" => "Rail-AudioVolumeIcon",
         "controller" | "deckascontroller" => "Rail-ControllerStatus", "keyboard" => "Rail-Keyboard", "customization" => "Rail-CustomizeSteamDeck",
         "accessibility" => "Rail-Accessibility", "notifications" => "Rail-ExclamationPoint", "friends" => "Rail-Friends",
@@ -521,7 +521,7 @@ mod raster_icon_tests {
             "battery.100", "play", "star", "controller", "info", "chat", "qam.performance", "dots", "refresh", "Desktop", "pause", "trash", "check", "volume", "volume.muted", "bluetooth", "brightness",
             "Battery.5", "Battery.20", "Battery.50", "Battery.80", "Battery.100", "VolumeMuted", "AudioVolumeIcon", "Microphone", "Brightness", "Settings", "Globe",
             "Star", "Friends", "Groups", "Recent", "PendingInvites", "AddFriend", "CreateGroup", "HardDrive",
-            "Video", "Screenshot", "Achievement", "SteamLogo", "SteamControllerHollow", "ThumbsUp", "Clock", "SteamDeck", "Display", "Keyboard", "CustomizeSteamDeck", "Accessibility", "Notifications",
+            "Video", "Screenshot", "Achievement", "SteamLogo", "SteamControllerHollow", "ThumbsUp", "Clock", "SteamDeck", "Display", "Keyboard", "CustomizeSteamDeck", "Accessibility", "Notifications", "Update",
         ];
         assert_eq!(RASTER_NAMES, expected);
         let expected = expected.into_iter().chain(INTERNET_SVGS.iter().map(|(name, _)| *name)).collect::<Vec<_>>();
@@ -580,6 +580,15 @@ mod raster_icon_tests {
         assert_eq!((thumbnail.width(), thumbnail.height()), (36, 36));
         assert!(thumbnail.as_bytes().chunks_exact(4).any(|p| p[3] != 0));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_icon_is_inside_the_binary() {
+        let packed = steam_assets::pack::names();
+        if packed.is_empty() { return; } // a build without local Steam assets; make-release.sh refuses it
+        for name in RASTER_NAMES {
+            assert!(internet_svg(name, true).is_some() || packed.iter().any(|p| p == name), "{name} is missing from the asset pack");
+        }
     }
 
     #[test]

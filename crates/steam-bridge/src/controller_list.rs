@@ -581,16 +581,8 @@ window.controllerConfiguratorStore.ClearSelectedConfigCache({APP});return true})
 
 /// Locate the PublishedFile service module and the request builder by their text, create a
 /// `GetDetails` request for `{IDS}` (JSON array of decimal strings), and return
-/// `{eresult, body}`. The stock registers webpack chunks through `webpackChunksteamui`.
-const WEBPACK_JS: &str = r#"const __req=(()=>{let r=null;window.webpackChunksteamui.push([["fable-cfg-"+Math.random()],{},(x)=>{r=x}]);return r})();
-const __mods=__req.m;
-"#;
-
-const PF_HELPER_JS: &str = r#"const __svc=Object.keys(__mods).find(id=>__mods[id].toString().includes("PublishedFile.QueryFiles#1"));
-const __bld=Object.keys(__mods).find(id=>/I8:\(\)=>\w+,lI:\(\)=>\w+,w:\(\)=>\w+/.test(__mods[id].toString()));
-if(!__svc||!__bld)throw new Error("PublishedFile modules not found");
-const __pf=__req(__svc), __b=__req(__bld);
-function __cls(name){return Object.keys(__pf).map(k=>__pf[k]).find(v=>typeof v==="function"&&v.prototype&&typeof v.prototype.getClassName==="function"&&v.prototype.getClassName()===name)}
+/// `{eresult, body}`. Modules come from the bridge resolver (`js/modules.js`).
+const PF_HELPER_JS: &str = r#"const __pf=window.__dsW('PublishedFile'),__req=window.__dsW('Request'),__cls=window.__dsW;
 "#;
 
 /// `PublishedFile.GetDetails` for `{IDS}`. Replies `{eresult, body}`.
@@ -598,12 +590,12 @@ pub const DETAILS_JS: &str = concat!(
     "(async()=>{",
     r#"const __ids={IDS};"#,
     "\n",
-    r#"const __w=__b.w.Init(__cls("CPublishedFile_GetDetails_Request"));const __body=__w.Body();"#,
+    r#"const __w=__req.Init(__cls("CPublishedFile_GetDetails_Request"));const __body=__w.Body();"#,
     "\n",
     r#"__body.set_publishedfileids(__ids);__body.set_includevotes(true);__body.set_includetags(true);__body.set_includekvtags(true);"#,
     r#"__body.set_short_description(false);__body.set_strip_description_bbcode(true);__body.set_language(0);"#,
     "\n",
-    r#"const __res=await __pf.a5.GetDetails(window.cm.GetServiceTransport(),__w);"#,
+    r#"const __res=await __pf.GetDetails(window.cm.GetServiceTransport(),__w);"#,
     r#"return {eresult:__res.GetEResult(),body:__res.Body().toObject()};})()"#,
 );
 
@@ -612,22 +604,22 @@ pub const USER_VOTES_JS: &str = concat!(
     "(async()=>{",
     r#"const __ids={IDS};"#,
     "\n",
-    r#"const __w=__b.w.Init(__cls("CPublishedFile_GetUserVoteSummary_Request"));__w.Body().set_publishedfileids(__ids);"#,
+    r#"const __w=__req.Init(__cls("CPublishedFile_GetUserVoteSummary_Request"));__w.Body().set_publishedfileids(__ids);"#,
     "\n",
-    r#"const __res=await __pf.a5.GetUserVoteSummary(window.cm.GetServiceTransport(),__w);"#,
+    r#"const __res=await __pf.GetUserVoteSummary(window.cm.GetServiceTransport(),__w);"#,
     r#"return {eresult:__res.GetEResult(),body:__res.Body().toObject()};})()"#,
 );
 
 /// Build the details script for the given ids (the helper and the call in one expression).
 pub fn details_expr(ids: &[u64]) -> Result<String> {
     let ids_json = id_array(ids)?;
-    Ok(format!("(async()=>{{{WEBPACK_JS}{PF_HELPER_JS}return {DETAILS_JS_BODY};}})()", DETAILS_JS_BODY = call_body(DETAILS_JS, &ids_json)))
+    Ok(format!("(async()=>{{{PF_HELPER_JS}return {DETAILS_JS_BODY};}})()", DETAILS_JS_BODY = call_body(DETAILS_JS, &ids_json)))
 }
 
 /// Build the user-vote script for the given ids.
 pub fn user_votes_expr(ids: &[u64]) -> Result<String> {
     let ids_json = id_array(ids)?;
-    Ok(format!("(async()=>{{{WEBPACK_JS}{PF_HELPER_JS}return {USER_BODY};}})()", USER_BODY = call_body(USER_VOTES_JS, &ids_json)))
+    Ok(format!("(async()=>{{{PF_HELPER_JS}return {USER_BODY};}})()", USER_BODY = call_body(USER_VOTES_JS, &ids_json)))
 }
 
 fn call_body(template: &str, ids_json: &str) -> String {
@@ -971,18 +963,12 @@ impl Bridge {
         if published_id == 0 {
             return Err(Error::Protocol("Missing Workshop layout id".into()));
         }
-        // GU is the underlying request used by VoteOnPublishedFile in sp.js. Readback
+        // The underlying request used by VoteOnPublishedFile in Steam. Readback
         // uses GetUserVoteSummary and GetDetails, avoiding the store's optimistic counters.
         let direction = if up { 1 } else { 2 };
         let expr = format!(r#"(async () => {{
             if (!window.workshopStore.BConnectedToSteam()) throw Error('Steam is offline');
-            {WEBPACK_JS}
-            const id = Object.keys(__mods).find(id => {{
-                const source = __mods[id].toString();
-                return source.includes('Invalid direction') && source.includes('sharedfiles/') && source.includes('voteup');
-            }});
-            if (!id) throw Error('Workshop voting module is unavailable');
-            return await __req(id).GU('{published_id}', {direction});
+            return await window.__dsW('WorkshopVote')('{published_id}', {direction});
         }})()"#);
         let result = self.eval_json_once(&expr)?;
         if result.as_u64() != Some(1) && result.as_str() != Some("1") {

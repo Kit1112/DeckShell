@@ -12,6 +12,7 @@ mod backend;
 mod control;
 mod dumptree;
 mod feed;
+mod fonts;
 mod footer;
 mod gamescope;
 mod gamescope_atoms;
@@ -36,6 +37,7 @@ mod router;
 mod running;
 mod screens;
 mod setters;
+mod self_update;
 mod sgdb;
 mod sound;
 mod steam_ui_guard;
@@ -99,6 +101,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "--recording-mic-guardian") {
         if let Err(e) = recording_mic::guardian(&args[2..]) { eprintln!("{}", tr_args("capture.mic_guardian", &[("e", &e.to_string())])); std::process::exit(1); }
+        return;
+    }
+    // Starts nothing. Used by the self-update (does this build run here?) and by make-release.sh (is anything missing?).
+    if args.get(1).is_some_and(|s| s == "--version") {
+        let (icons, russian, english) = steam_assets::pack::counts();
+        println!("deckshell {} icons={icons} russian={russian} english={english}", self_update::VERSION);
         return;
     }
     if args.get(1).is_some_and(|s| s == "--restore-steam-guide-focus") {

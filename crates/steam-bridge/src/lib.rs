@@ -133,7 +133,7 @@ impl Bridge {
         parse_apps(&self.eval_json(js::APPS)?)
     }
     pub fn collections(&self) -> Result<Vec<Collection>> {
-        parse_collections(&self.eval_json(js::COLLECTIONS)?)
+        parse_collections(&self.eval_json(&js::with_collections(js::COLLECTIONS))?)
     }
     /// App ids ordered by recent activity.
     pub fn recent_apps(&self) -> Result<Vec<u32>> {
@@ -269,7 +269,7 @@ impl Bridge {
 
     // ---- QAM: Performance / Quick settings / chat / notifications ------------------------------------
     fn tpl(&self, tpl: &str, subs: &[(&str, String)]) -> Result<bool> {
-        let mut e = tpl.replace("@W@", js::WEBPACK_W);
+        let mut e = tpl.replace("@W@", js::MODULES_W);
         for (k, v) in subs {
             e = e.replace(k, v);
         }
@@ -285,11 +285,11 @@ impl Bridge {
     }
     /// Whole Performance + Quick settings state (see `js::PERF_READ`).
     pub fn perf_state(&self) -> Result<Value> {
-        self.eval_json(&js::PERF_READ.replace("@W@", js::WEBPACK_W))
+        self.eval_json(&js::PERF_READ.replace("@W@", js::MODULES_W))
     }
     /// SteamOSManager charge-limit range and CEC wake support (see `js::POWER_LIMITS`); `Value::Null` when unavailable.
     pub fn power_limits(&self) -> Result<Value> {
-        self.eval_json(&js::POWER_LIMITS.replace("@W@", js::WEBPACK_W))
+        self.eval_json(&js::POWER_LIMITS.replace("@W@", js::MODULES_W))
     }
     /// settingsStore client setting (`steamos_tdp_limit`, `steamos_manual_gpu_clock_hz`, ...). `value_json` is a JSON literal.
     pub fn set_client_setting(&self, name: &str, value_json: &str) -> Result<bool> {
@@ -310,7 +310,7 @@ impl Bridge {
         self.tpl(js::SET_NIGHT_MODE, &[("{ON}", on.to_string())])
     }
     pub fn night_mode_settings(&self) -> Result<Value> {
-        self.eval_json(&js::NIGHT_MODE_SETTINGS.replace("@W@", js::WEBPACK_W))
+        self.eval_json(&js::NIGHT_MODE_SETTINGS.replace("@W@", js::MODULES_W))
     }
     pub fn set_ui_auto_scale(&self, on: bool) -> Result<bool> {
         self.tpl(js::SET_UI_AUTO_SCALE, &[("{ON}", on.to_string())])
@@ -364,8 +364,9 @@ impl Bridge {
                 // Disconnected after several consecutive failures, otherwise the app tears down to the steam-data
                 // fallback and reloads everything (test 3: frequent "bridge disconnected", empty friends).
                 let mut fails = 0u32;
+                let fingerprint = js::with_collections(js::FINGERPRINT);
                 loop {
-                    match poller.eval_json(js::FINGERPRINT) {
+                    match poller.eval_json(&fingerprint) {
                         Ok(fp) => {
                             fails = 0;
                             let evs = match &last {
@@ -432,6 +433,15 @@ mod tests {
 
     // Each session serves discovery and a websocket, recording the expression before either
     // dropping the reply or answering. The listener deadline prevents a failed test from hanging.
+    /// The next request of a test; the bridge's own "is the module resolver installed" question is answered here.
+    fn mock_request(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) -> Value {
+        loop {
+            let request: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            if !request["params"]["expression"].as_str().unwrap_or_default().starts_with("window.__dsW&&") { return request; }
+            ws.send(tungstenite::Message::text(json!({"id":request["id"],"result":{"result":{"value":"ready"}}}).to_string())).unwrap();
+        }
+    }
+
     fn mock_cdp(drop_first: bool) -> (Bridge, std::thread::JoinHandle<Vec<String>>) {
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -470,7 +480,7 @@ mod tests {
                 let stream = accept();
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut ws = tungstenite::accept(stream).unwrap();
-                let request: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+                let request = mock_request(&mut ws);
                 assert_eq!(request["method"], "Runtime.evaluate");
                 expressions.push(request["params"]["expression"].as_str().unwrap().to_owned());
                 if session != 0 || !drop_first {
@@ -527,7 +537,7 @@ mod tests {
                 let stream = accept();
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut ws = tungstenite::accept(stream).unwrap();
-                let request: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+                let request = mock_request(&mut ws);
                 expressions.push(request["params"]["expression"].as_str().unwrap().to_owned());
                 if let Some(v) = reply {
                     ws.send(tungstenite::Message::text(json!({"id":request["id"],"result":{"result":{"value":v}}}).to_string())).unwrap();

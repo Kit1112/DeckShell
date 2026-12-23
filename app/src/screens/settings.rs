@@ -15,6 +15,7 @@ pub(super) mod text_wrap;
 pub(crate) mod controller_devices;
 
 use super::deck_as_controller;
+use super::updates_page;
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -247,6 +248,7 @@ pub fn rail_step(cursor: usize, focus: usize, n: usize, a: Action) -> RailStep {
 pub struct State {
     pub(crate) devices: controller_devices::State,
     pub(crate) deck_controller: deck_as_controller::State,
+    pub(crate) updates: updates_page::State,
     pub pages: Vec<Page>,
     /// the shown page (route)
     pub focus: usize,
@@ -310,6 +312,8 @@ fn load_pages() -> Vec<Page> {
     let index = out.iter().position(|p| p.id.eq_ignore_ascii_case(controller_devices::PAGE))
         .map_or(out.len(), |index| index + 1);
     out.insert(index, Page { id: deck_as_controller::PAGE.into(), label: deck_as_controller::tr("title") });
+    let index = out.iter().position(|p| p.id.eq_ignore_ascii_case("system")).map_or(0, |index| index + 1);
+    out.insert(index, Page { id: updates_page::PAGE.into(), label: updates_page::tr("title") });
     out
 }
 
@@ -317,7 +321,7 @@ fn load_pages() -> Vec<Page> {
 /// System…Bluetooth | Display…Security | Notifications…Game recording | Home…
 fn rail_group(id: &str) -> u8 {
     match id.to_ascii_lowercase().as_str() {
-        "system" | "internet" | "storage" | "bluetooth" => 0,
+        "system" | updates_page::PAGE | "internet" | "storage" | "bluetooth" => 0,
         "display" | "power" | "audio" | "controller" | deck_as_controller::PAGE | "keyboard" | "customization" | "accessibility" | "security" => 1,
         "notifications" | "friends" | "downloads" | "cloud" | "ingame" | "compatibility" | "family" | "remoteplay" | "gamerecording" => 2,
         _ => 3,
@@ -706,6 +710,10 @@ impl App {
             self.open_controller_settings();
             return;
         }
+        if page_id == updates_page::PAGE {
+            self.updates_open();
+            return;
+        }
         if page_id == "storage" {
             self.se.storage = None;
             self.se.storage_selected = None;
@@ -936,7 +944,7 @@ impl App {
                 if matches!(r.k, 2 | 4) { row.on = -1; }
                 if r.tok == recording_settings::SAVE_STATUS { row.label = i18n::tr_ref("settings.save_the_settings_on_steam").into(); }
             }
-            if self.se.page_id() == deck_as_controller::PAGE {
+            if matches!(self.se.page_id().as_str(), deck_as_controller::PAGE | updates_page::PAGE) {
                 row.desc = r.desc.as_str().into();
                 if r.k == 1 { row.sub = "tight".into(); }
                 if matches!(r.k, 29 | 30) {
@@ -945,7 +953,7 @@ impl App {
                     if r.k == 29 { row.desc = desc.into(); }
                 }
             }
-            if !matches!(self.se.page_id().as_str(), "storage" | power_page::PAGE | deck_as_controller::PAGE) {
+            if !matches!(self.se.page_id().as_str(), "storage" | power_page::PAGE | deck_as_controller::PAGE | updates_page::PAGE) {
                 // Reflow the legacy 1.2x content into the space beside the 360px rail.
                 row.x = (395.5 + (r.x * SC - 323.6) * 0.93).into();
                 row.w = (r.w * SC * 0.93).into();
@@ -974,7 +982,7 @@ impl App {
         recording_settings::render_menu(&self.ui(), &self.se);
         st.set_is_anim(false);
         st.set_is_internet(false);
-        st.set_is_recording(matches!(self.se.page_id().as_str(), "gamerecording" | power_page::PAGE | deck_as_controller::PAGE));
+        st.set_is_recording(matches!(self.se.page_id().as_str(), "gamerecording" | power_page::PAGE | deck_as_controller::PAGE | updates_page::PAGE));
         st.set_is_storage(self.se.page_id() == "storage");
         st.set_storage_modal(self.se.storage_sort_menu);
         st.set_storage_modal_start(option_start.unwrap_or(0) as i32);
@@ -1015,6 +1023,10 @@ impl App {
         let Some(r) = self.se.rows.get(i).cloned() else { return };
         if self.se.page_id() == deck_as_controller::PAGE {
             self.controller_select(&r, r.f);
+            return;
+        }
+        if self.se.page_id() == updates_page::PAGE {
+            if r.f { self.updates_activate(&r); }
             return;
         }
         if self.se.page_id() == "gamerecording" && self.se.recording_write.is_some() { self.toast(i18n::tr_ref("settings.waiting_to_save_settings_on_steam")); return; }
@@ -1171,8 +1183,7 @@ impl App {
         } else if key.contains("Settings_Internet_Custom_Network") {
             self.act(crate::actions::Act::Open(steam_control::SteamPage::Settings));
         } else if key.contains("CheckForUpdates") || contains_label("settings.check_out") {
-            crate::setters::write("check-updates", "SteamClient.System.CheckForUpdates()".into());
-            self.toast(i18n::tr_ref("settings.checking_for_updates"));
+            self.updates_check_from_system();
         } else if key.contains("Settings_Keyboard_Preview") || contains_label("settings.keyboard") {
             // предпросмотр клавиатуры: ввод идёт в первое тестовое поле страницы
             FIELD_ACTIVE.with(|k| *k.borrow_mut() = "1".into());

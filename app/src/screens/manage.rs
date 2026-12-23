@@ -87,6 +87,9 @@ fn sub(label: String, s: Sub) -> Item {
     Item { label, act: MAct::Sub(s), sub: true, dis: false }
 }
 
+// Never the bare `collectionStore.userCollections`: see `steam_bridge::js::USER_COLLECTIONS`.
+use steam_bridge::js::USER_COLLECTIONS as uc;
+
 impl App {
     fn mn_game(&self) -> Option<(u32, usize)> {
         let gi = self.current_game()?;
@@ -189,7 +192,7 @@ impl App {
         let top = self.mn_top(gi);
         self.gm.mn.levels = vec![Level { title: self.games()[gi].name.clone(), items: top, idx: 0 }];
         let js = format!(
-            "(()=>{{const id={id};const c=collectionStore;return {{colls:c.userCollections.filter(x=>x.bAllowsDragAndDrop&&!c.BIsSystemCollectionId(x.id)&&!c.BIsPartnerCollectionId(x.id)).map(x=>[x.id,x.displayName,x.apps.has(id)]),hidden:!!c.BIsHidden(id),fav:!!c.BIsFavorite(id),cdkeys:!!appDetailsStore.GetAppDetails(id)?.bShowCDKeyInMenus,fam:(()=>{{const p=window.parentalStore||window.g_ParentalStore;const o=appStore.GetAppOverviewByAppID(id);return p&&o?[!!p.isEnabled&&!p.isParentalLocked,!!o.BIsAppInBlockList()]:null}})()}}}})()"
+            "(()=>{{const id={id};const c=collectionStore;return {{colls:{uc}.filter(x=>x.bAllowsDragAndDrop&&!c.BIsSystemCollectionId(x.id)&&!c.BIsPartnerCollectionId(x.id)).map(x=>[x.id,x.displayName,x.apps.has(id)]),hidden:!!c.BIsHidden(id),fav:!!c.BIsFavorite(id),cdkeys:!!appDetailsStore.GetAppDetails(id)?.bShowCDKeyInMenus,fam:(()=>{{const p=window.parentalStore||window.g_ParentalStore;const o=appStore.GetAppOverviewByAppID(id);return p&&o?[!!p.isEnabled&&!p.isParentalLocked,!!o.BIsAppInBlockList()]:null}})()}}}})()"
         );
         setters::read(js, move |a, v: Value| {
             if !a.gm.mn.open || v.is_null() {
@@ -417,7 +420,7 @@ impl App {
                         // sp.js:498507 Et(): RemoveShortcut after 500 ms, then drop it from the user collections
                         setters::write(
                             "remove-shortcut",
-                            format!("setTimeout(()=>{{SteamClient.Apps.RemoveShortcut({id});for(const c of collectionStore.userCollections)c.bAllowsDragAndDrop&&c.apps.has({id})&&c.AsDragDropCollection().RemoveApps([appStore.GetAppOverviewByAppID({id})])}},500)"),
+                            format!("setTimeout(()=>{{SteamClient.Apps.RemoveShortcut({id});for(const c of {uc})c.bAllowsDragAndDrop&&c.apps.has({id})&&c.AsDragDropCollection().RemoveApps([appStore.GetAppOverviewByAppID({id})])}},500)"),
                         );
                         a.go_back();
                     }),
@@ -458,7 +461,7 @@ impl App {
         let op = if add { "AddApps" } else { "RemoveApps" };
         setters::write(
             "collection",
-            format!("collectionStore.userCollections.find(c=>c.id=={}).AsDragDropCollection().{op}([appStore.GetAppOverviewByAppID({id})])", js_str(cid)),
+            format!("{uc}.find(c=>c.id=={}).AsDragDropCollection().{op}([appStore.GetAppOverviewByAppID({id})])", js_str(cid)),
         );
         let name = self.gm.mn.colls.iter().find(|c| c.0 == cid).map(|c| c.1.clone()).unwrap_or_default();
         if let Some(gi) = self.gidx.get(&id).copied() {

@@ -2,9 +2,7 @@
     const id = {APPID};
     const folders = await SteamClient.InstallFolder.GetInstallFolders();
     if (!Array.isArray(folders)) throw new Error('native folder list unavailable');
-    let require;
-    window.webpackChunksteamui.push([[Symbol()], {}, r => { require = r; }]);
-    const store = require(32558)?.H;
+    const store = window.appDetailsStore;
     let details = store?.GetAppDetails(id);
     if (!details?.lDiskSpaceRequiredBytes) {
         await store?.RequestAppDetails(id);

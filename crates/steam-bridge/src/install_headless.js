@@ -3,9 +3,7 @@
     const api = SteamClient.Installs;
     const before = await api.GetInstallManagerInfo();
     if (!before || ![0, 14, 16].includes(before.eInstallState)) throw new Error('Install manager busy or unavailable');
-    let require;
-    window.webpackChunksteamui.push([[Symbol()], {}, r => { require = r; }]);
-    const store = require(65691)?.I;
+    const store = window.__dsW('InstallStore');
     // Fail before opening if this client no longer exposes the researched contract.
     if (!store?.SetInstallFolderIndexAndStartInstall) throw new Error('Install action store unavailable');
     store.m_unAppIDExpectedInstall = id;

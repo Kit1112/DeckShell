@@ -237,6 +237,7 @@ pub fn spawn() {
                     if !load_all(&b, &mut art_cache) {
                         break;
                     }
+                    crate::fonts::ensure(&b);
                 }
                 Ok(BridgeEvent::Disconnected) => break,
                 Ok(BridgeEvent::LibraryChanged) => {

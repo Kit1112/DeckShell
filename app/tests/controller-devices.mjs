@@ -28,12 +28,12 @@ let rejectSave = false;
 let time = 0;
 let watchdog;
 const modules = {
-    744: { f_: manager },
-    40214: { ui: () => 8192 },
+    ControllerManager: manager,
+    ControllerDeadzone: () => 8192,
 };
 const window = {
     settingsStore: { m_ClientSettings: { controller_power_off_timeout: 15 } },
-    webpackChunksteamui: { push([, , callback]) { callback(id => modules[id]); } },
+    __dsW: name => modules[name],
     ControllerStore: {
         m_nSupportCounter: 0,
         GetController: index => device?.nControllerIndex === index ? device : null,

@@ -23,6 +23,7 @@ rodio = { version = "0.21", default-features = false, features = ["playback", "w
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+sha2 = "0.10"   # checksum of a DeckShell update (src/self_update.rs)
 lz4_flex = "0.14"   # anim frame cache (src/anim/cache.rs)
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }   # Steam artwork and steamdeckrepo.com
 x11rb = { version = "0.13", default-features = false }   # gamescope atoms / ready file (src/gamescope.rs); pure Rust, no libxcb
@@ -32,6 +33,7 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std", "o
 slint-build = "1.18"
 
 [dev-dependencies]
+tempfile = "3"
 slint = { version = "1.18", default-features = false, features = ["renderer-software"] }
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
 i-slint-core = { version = "=1.18.1", default-features = false }

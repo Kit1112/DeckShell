@@ -334,7 +334,7 @@ fn decode_icon(name: &str) -> Image {
                 "l3" => "shared_l3",
                 o => o,
             };
-            steam_assets::glyph(file, "knockout").and_then(|p| Image::load_from_path(&p).ok()).unwrap_or_default()
+            crate::assets::controller_glyph(file, "knockout").unwrap_or_default()
         }
         // оригинальные SVG Steam из кэша иконок; ~13 маленьких файлов, один раз за сеанс (кэш `imgs`)
         n => steam_assets::icon(n)

@@ -15,7 +15,7 @@ the STEAM menu, the Quick Access Menu and the Settings pages. It is reversible, 
   <img src="docs/screenshots/storage.png" width="48%" alt="Settings → Storage">
 </p>
 
-> ⚠️ **This is an early, experimental project (v0.1.0, pre-release).** Large parts are incomplete, many places contain
+> ⚠️ **This is an early, experimental project (v0.2.0, pre-release).** Large parts are incomplete, many places contain
 > **stubs / placeholders**, and it has only been tested on one Steam Deck (LCD/OLED not distinguished, SteamOS 3.x stable,
 > Russian UI language; English added in v0.1.1 and only lightly tested on a real Deck). Expect bugs. Read [Status](#status) and [Safety and recovery](#safety-and-recovery) before installing.
 
@@ -70,6 +70,10 @@ Prefer to read before you run? Download `install.sh` from the [release page](../
 Requirements: Steam Deck on SteamOS 3.x with Gaming Mode, Steam client files in `~/.local/share/Steam`, internet for the download.
 No root, nothing in `/usr`, the SteamOS image and the Steam client are **not modified**.
 
+**Update:** Settings → **Updates** has two buttons side by side: *Update Steam* (Steam's own updater, client and SteamOS) and *Update DeckShell*
+(downloads the latest release from this page, checks its SHA-256, keeps a backup of the previous version). Versions up to v0.1.1 do not
+have this page: run the install command above once more, your settings and the on/off mode are kept.
+
 **Uninstall:** `curl -fsSL https://github.com/Kit1112/DeckShell/releases/latest/download/install.sh | bash -s -- --uninstall --purge`
 
 ## Safety and recovery
@@ -95,7 +99,11 @@ seen working on the author's Deck*, not "bug-free". **Many screens contain stubs
 - Downloads page, media/clips viewer, on-screen keyboard (with emoji), account chooser tiles
 - Reversible install with stock fallback, kill switch and rollback scripts
 
+- **Steam client of December 2026 and later** (ES modules instead of webpack): supported since v0.2.0; v0.1.x cannot connect to it
+- Icons and the Russian/English interface strings are inside the binary since v0.2.0, so they no longer depend on the Steam files on the Deck
+
 ### Partially working / unverified
+- Settings → Updates: update detection was checked on a Deck; a full Steam/SteamOS update started from this page was not run yet
 - Account switching with **QR sign-in**, Steam Guard and password login — only exercised on a PC with mocks; **not** confirmed on a Deck
 - HTTP proxy settings (Settings → Internet) — UI done, the exact Steam call format is unconfirmed
 - Display, Sound and some other Settings pages — present, less tested
@@ -124,7 +132,8 @@ seen working on the author's Deck*, not "bug-free". **Many screens contain stubs
 - `crates/` – Steam bridge (CDP), account/auth, data, assets, system integration (Wi-Fi, Bluetooth, power), media
 - `session/` – Gaming Mode hook, install/uninstall/rollback, watchdog helpers
 - `tools/gamescope/` – build and packaging, session-restart helper; `tools/perf/` – measurement tooling
-- Build from source: you need Rust, Node.js and a **local Steam install** (DeckShell extracts UI assets/localization from your own Steam client at build time — they are not redistributed in source form here):
+- Build from source: you need Rust, Node.js and a **local Steam install** (DeckShell extracts UI assets/localization from your own Steam client at build time — they are not redistributed in source form here).
+  Clients from December 2026 no longer ship the webpack bundle the icon extractor reads; without an asset pack such a build works but has blank icons, so prefer the release binary:
 
 ```bash
 git clone https://github.com/Kit1112/DeckShell && cd DeckShell
@@ -165,7 +174,7 @@ Bug reports with Deck model, SteamOS version and `~/.local/state/deckshell/` log
 Steam остаётся «движком»: подменяется только то, что вы видите и трогаете — главный экран, библиотека, страницы игр, меню STEAM, быстрое меню (QAM) и настройки.
 Всё обратимо, по умолчанию выключено, есть аварийный выключатель.
 
-> ⚠️ **Ранний экспериментальный проект (v0.1.0, пре-релиз).** Многое не доделано, **во многих местах заглушки**, проверялось на одной Деке (SteamOS 3.x, русский язык). Возможны баги. Прочитайте «Статус» и «Безопасность и откат» перед установкой.
+> ⚠️ **Ранний экспериментальный проект (v0.2.0, пре-релиз).** Многое не доделано, **во многих местах заглушки**, проверялось на одной Деке (SteamOS 3.x, русский язык). Возможны баги. Прочитайте «Статус» и «Безопасность и откат» перед установкой.
 
 ### Главное — что уже работает (и работает *кратно* лучше, чем в самом Steam)
 
@@ -210,6 +219,7 @@ echo stock  > ~/.config/deckshell/mode      # ВЫКЛ (обратно штат�
 
 Установить и сразу включить: `curl -fsSL …/install.sh | bash -s -- --enable`. Хотите сначала прочитать скрипт — он на ~80 строк, без sudo, лежит на [странице релиза](../../releases).
 Нужно: Steam Deck с SteamOS 3.x, файлы клиента Steam в `~/.local/share/Steam`, интернет. Root не нужен, `/usr`, образ SteamOS и сам клиент Steam **не изменяются**.
+**Обновление:** «Настройки» → **«Обновления»**: рядом две кнопки, «Обновить Steam» (штатное обновление клиента и SteamOS) и «Обновить DeckShell» (скачивает свежий релиз отсюда, проверяет SHA-256, сохраняет копию прошлой версии). В версиях до v0.1.1 включительно этой страницы нет: один раз запустите команду установки ещё раз, настройки и режим сохранятся.
 **Удаление:** `curl -fsSL https://github.com/Kit1112/DeckShell/releases/latest/download/install.sh | bash -s -- --uninstall --purge`
 
 ### Безопасность и откат
@@ -224,7 +234,9 @@ echo stock  > ~/.config/deckshell/mode      # ВЫКЛ (обратно штат�
 
 **Работает (реализовано, хотя бы частично проверено на Деке):** главная и библиотека, страница игры и запуск, установка игры через штатный мастер Steam; меню STEAM и навигация геймпадом/клавиатурой; быстрое меню (производительность/TDP, друзья — базово); настройки: **Интернет/Wi-Fi, Хранилище, Bluetooth, Питание, Контроллер** (список устройств, редактор кнопок и джойстиков, браузер сообществ-раскладок), Клавиатура, нативная страница **«Анимации»** (без плагина Decky); страница загрузок, медиа/клипы, экранная клавиатура (с эмодзи), плитки выбора аккаунта; обратимая установка со стоковым фолбэком.
 
-**Частично / не проверено:** смена аккаунта с **QR-входом**, Steam Guard и вход по паролю — проверено только на ПК на моках, на Деке не подтверждено; страница HTTP-прокси — интерфейс есть, точный вызов Steam не подтверждён; страницы «Экран», «Звук» и др. — есть, проверены слабее; запись/клипы, «отправить на телефон», мастер гироскопа — реализованы, проверены слабо; языки — **русский** (проверен больше всего) и **английский** (в v0.1.1 полное покрытие интерфейса, проверен тестами и на ПК, на настоящей Деке меньше); остальные языки пока дают английский.
+**Новое в v0.2.0:** поддержка клиента Steam от декабря 2026 (v0.1.x к нему не подключается); иконки и русские/английские строки теперь внутри программы и не зависят от файлов Steam на Деке.
+
+**Частично / не проверено:** «Обновления»: поиск обновлений проверен на Деке, полное обновление Steam/SteamOS с этой страницы ещё не запускалось; смена аккаунта с **QR-входом**, Steam Guard и вход по паролю — проверено только на ПК на моках, на Деке не подтверждено; страница HTTP-прокси — интерфейс есть, точный вызов Steam не подтверждён; страницы «Экран», «Звук» и др. — есть, проверены слабее; запись/клипы, «отправить на телефон», мастер гироскопа — реализованы, проверены слабо; языки — **русский** (проверен больше всего) и **английский** (в v0.1.1 полное покрытие интерфейса, проверен тестами и на ПК, на настоящей Деке меньше); остальные языки пока дают английский.
 
 **Не сделано / известные пробелы:** пиксель-в-пиксель совпадение со стоком (во многих экранах близко, но **не идентично**); эмуляция мыши на L2/R2, вкладки библиотеки для конкретных устройств, публикация/экспорт раскладок, удаление плитки аккаунта; выбор друга открывает чат десктопного Steam, а не встроенный; магазин, сообщество, Desktop Mode (это только оболочка Gaming Mode); **заглушки и плейсхолдеры есть во многих местах** — если что-то выглядит настоящим, но ничего не делает, скорее всего это оно. Сообщайте.
 
@@ -236,7 +248,7 @@ echo stock  > ~/.config/deckshell/mode      # ВЫКЛ (обратно штат�
 
 ### Как устроено
 `app/` — интерфейс Slint и логика; `crates/` — мост со Steam (CDP), аккаунты/авторизация, данные, ассеты, системная интеграция (Wi-Fi, Bluetooth, питание), медиа; `session/` — хук Gaming Mode, установка/удаление/откат; `tools/gamescope/` — сборка и упаковка; `tools/perf/` — инструменты замеров.
-Сборка из исходников: нужны Rust, Node.js и **локальный Steam** (UI-ассеты и локализация извлекаются из вашего клиента во время сборки и в исходниках не распространяются):
+Сборка из исходников: нужны Rust, Node.js и **локальный Steam** (UI-ассеты и локализация извлекаются из вашего клиента во время сборки и в исходниках не распространяются). В клиентах с декабря 2026 нет файла, из которого берутся иконки: без готового набора такая сборка работает, но иконки в ней пустые, поэтому проще взять бинарник из релиза:
 
 ```bash
 git clone https://github.com/Kit1112/DeckShell && cd DeckShell

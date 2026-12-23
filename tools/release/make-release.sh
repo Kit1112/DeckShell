@@ -5,6 +5,10 @@ set -eu
 V="${1:?version, e.g. v0.1.0}"; BIN="${2:?path to built deckshell binary}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; OUT="$ROOT/dist"; S="$(mktemp -d)"; trap 'rm -rf "$S"' EXIT
 "$ROOT/tools/gamescope/check-glibc.sh" "$BIN" 2.34
+# The package must say its own version and carry its icons and strings: v0.1.1 went out without them.
+INFO="$("$BIN" --version)"; echo "$INFO"
+case "$INFO" in "deckshell ${V#v} "*) ;; *) echo "binary is not version $V: $INFO" >&2; exit 1 ;; esac
+case "$INFO " in *icons=0\ *|*russian=0\ *|*english=0\ *) echo "binary has no icons or strings: run tools/extract-assets/make-pack.sh, then rebuild" >&2; exit 1 ;; esac
 mkdir -p "$S/bin" "$S/session" "$S/docs" "$OUT"
 install -m 0755 "$BIN" "$S/bin/deckshell"
 install -m 0755 "$ROOT/session/deckshell-run" "$S/bin/deckshell-run"

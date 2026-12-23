@@ -28,7 +28,14 @@ mod apps_js_tests {
 
 /// Collections (collectionStore.userCollections incl. favorites, dynamic `srm-*`/type collections):
 /// [id, displayName, [appids]]
-pub const COLLECTIONS: &str = r#"collectionStore.userCollections.map(c=>[c.id,c.displayName,c.allApps.map(a=>a.appid)])"#;
+///
+/// `@UC@` ([`USER_COLLECTIONS`]) must be used instead of the bare getter everywhere. The getter is a MobX computed: since
+/// the Dec 2026 client it throws until the cloud collections arrive, and MobX then keeps the exception for the whole Steam
+/// run because nothing it observed changes. Our own poll did that at every start, which broke the bridge (and Steam's own
+/// list). So: never read it early, and if it is already poisoned call the plain getter, which is not cached.
+pub const USER_COLLECTIONS: &str = r#"(()=>{const c=collectionStore;if('m_mapCollectionsFromStorage' in c&&!c.m_mapCollectionsFromStorage)return[];try{return c.userCollections}catch(e){const d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(c),'userCollections');return d&&d.get?d.get.call(c):[]}})()"#;
+pub fn with_collections(js: &str) -> String { js.replace("@UC@", USER_COLLECTIONS) }
+pub const COLLECTIONS: &str = r#"@UC@.map(c=>[c.id,c.displayName,c.allApps.map(a=>a.appid)])"#;
 
 /// Recently played order (home "recent games"): appids.
 pub const RECENT: &str = r#"collectionStore.allRecentAppsCollection.allApps.map(a=>a.appid)"#;
@@ -42,8 +49,10 @@ pub const DOWNLOADS: &str = r#"(()=>{const o=downloadsStore.LocalDownloadOvervie
 /// Notifications: NotificationStore (unviewed counter + tray). Each tray group holds notifications[0].
 pub const NOTIFICATIONS: &str = r#"(()=>({unviewed:NotificationStore.m_nUnviewedNotifications||0,items:NotificationStore.m_rgNotificationTray.map(g=>{const n=g.notifications[0]||{};let d='';try{d=JSON.stringify(n.data&&n.data.item||n.data||{}).slice(0,600)}catch(e){}return {id:n.notificationID,type:n.eType,source:n.eSource,is_new:!!n.bNewIndicator,read:!!n.rtMarkedRead,count:g.notifications.length,data:d}})}))()"#;
 
-/// Network + battery + user. loginStore.currentUser = {personaName, accountName, avatarUrl:"/avatarcache/<steamid>.png"}.
-pub const SYSTEM: &str = r#"(()=>{const N=window.SystemNetworkStore,P=window.SystemPowerStore;if(!N||!P)return null;const u=loginStore.currentUser||{};const ap=N.presentAccessPoints.find(a=>a.isConnected&&a.type!==undefined&&!a.isLoopback)||N.presentAccessPoints.find(a=>a.isConnected);return {network:{connected:!!N.hasNetworkConnection,internet:!!N.hasInternetConnection,steam:!!N.hasSteamConnection,wifi_enabled:!!N.isWifiEnabled,wifi_strength:N.presentAccessPoints.find(a=>a.isConnected&&a.wirelessAPInfo)?.wirelessAPInfo?.estrength??null,ssid:ap?ap.displayName:null,offline:!!(window.friendStore&&friendStore.BIsOfflineMode&&friendStore.BIsOfflineMode())},battery:{present:!!P.m_bHasBattery,level:P.m_flBatteryLevel,ac_state:P.m_eACState,state:P.m_eBatteryState,seconds_remaining:P.m_nBatterySecondsRemaining},user:{persona_name:u.personaName||null,account_name:u.accountName||null,avatar_url:u.avatarUrl||null,steamid:String(friendStore.currentUserSteamID.ConvertTo64BitString())}}})()"#;
+/// Network + battery + user. SystemPowerStore exists only once some stock UI used it (Dec 2026 client: not in DeckShell mode);
+/// battery data for the UI comes from sysfs (deck-system), so its absence must not hide the network and the user.
+/// loginStore.currentUser = {personaName, accountName, avatarUrl:"/avatarcache/<steamid>.png"}.
+pub const SYSTEM: &str = r#"(()=>{const N=window.SystemNetworkStore,P=window.SystemPowerStore;if(!N)return null;const u=loginStore.currentUser||{};const ap=N.presentAccessPoints.find(a=>a.isConnected&&a.type!==undefined&&!a.isLoopback)||N.presentAccessPoints.find(a=>a.isConnected);return {network:{connected:!!N.hasNetworkConnection,internet:!!N.hasInternetConnection,steam:!!N.hasSteamConnection,wifi_enabled:!!N.isWifiEnabled,wifi_strength:N.presentAccessPoints.find(a=>a.isConnected&&a.wirelessAPInfo)?.wirelessAPInfo?.estrength??null,ssid:ap?ap.displayName:null,offline:!!(window.friendStore&&friendStore.BIsOfflineMode&&friendStore.BIsOfflineMode())},battery:P&&{present:!!P.m_bHasBattery,level:P.m_flBatteryLevel,ac_state:P.m_eACState,state:P.m_eBatteryState,seconds_remaining:P.m_nBatterySecondsRemaining},user:{persona_name:u.personaName||null,account_name:u.accountName||null,avatar_url:u.avatarUrl||null,steamid:String(friendStore.currentUserSteamID.ConvertTo64BitString())}}})()"#;
 
 /// Running app ids: SteamUIStore.ActiveWindowInstance.RunningApps (as used by ScopeRunningApps, sp.js:463775).
 pub const RUNNING: &str = r#"[...((SteamUIStore.ActiveWindowInstance&&SteamUIStore.ActiveWindowInstance.RunningApps)||[])].map(a=>a.appid)"#;
@@ -57,7 +66,12 @@ pub const AUDIO: &str = r#"SteamClient.System.Audio.GetDevices().then(r=>r.vecDe
 pub const APP_DETAILS: &str = r#"new Promise(res=>{let h;const t=setTimeout(()=>{h&&h.unregister();res(null)},1200);h=SteamClient.Apps.RegisterForAppDetails({APPID},d=>{clearTimeout(t);setTimeout(()=>h&&h.unregister(),0);res({appid:d.unAppID,display_status:d.eDisplayStatus,last_played:d.rtLastTimePlayed,launch_options:d.strLaunchOptions,build_id:d.nBuildID,disk_usage:d.lDiskUsageBytes,dlc_usage:d.lDlcUsageBytes,install_folder:d.strInstallFolder,selected_beta:d.strSelectedBeta,compat_tool:d.strCompatToolName,compat_tool_name:d.strCompatToolDisplayName,cloud_enabled:!!d.bCloudEnabledForApp,cloud_available:!!d.bCloudAvailable,developer:d.strDeveloperName,homepage:d.strHomepageURL,playtime_forever:d.nPlaytimeForever,last_updated:d.rtLastUpdated,purchased:d.rtPurchased,store_header:d.strStoreHeaderImage,auto_update:d.eAutoUpdateValue,overlay_enabled:!!d.bOverlayEnabled})})})"#;
 
 /// Cheap change fingerprint (one string per domain), polled every ~500 ms.
-pub const FINGERPRINT: &str = r#"(()=>{const a=collectionStore.allAppsCollection.allApps;let inst=0,pl=0,lp=0,ds=0;for(let i=0;i<a.length;i++){const o=a[i],l=o.local_per_client_data||{};if(o.installed)inst++;pl+=o.minutes_playtime_forever||0;lp+=o.rt_last_time_played||0;ds+=(l.display_status||0)*(i+1)}const cs=collectionStore.userCollections.map(c=>c.id+'='+c.allApps.length).join(',');const T=downloadsStore.AllTransfers,O=downloadsStore.LocalDownloadOverview||{};const dl=T.map(t=>[t.appid,+!!t.active,+!!t.paused,+!!t.completed,t.queue_index,Math.round((t.update_type_info&&t.update_type_info[0]&&t.update_type_info[0].overall_percent_complete)||0)].join(':')).join(',')+'|'+O.update_state+'|'+O.update_appid+'|'+Math.round((O.update_network_bytes_per_second||0)/1024)+'|'+(+!!O.paused)+(+!!O.throttling_suspended)+'|'+T.map(t=>(t.deferred_time||0)+':'+(t.update_result||0)+':'+(+!!t.launch_on_completion)).join(',');const n=NotificationStore.m_nUnviewedNotifications+'|'+NotificationStore.m_rgNotificationTray.map(g=>g.notifications[0]&&g.notifications[0].notificationID).join(',');const w=SteamUIStore.ActiveWindowInstance;const run=w?[...w.RunningApps].map(x=>x.appid).join(','):null;return {account:friendStore?.currentUserSteamID?.GetAccountID()||window.loginStore?.accountName||'',lib:[a.length,inst,pl,lp,ds,cs].join('/'),dl:dl,n:n,run:run}})()"#;
+pub const FINGERPRINT: &str = r#"(()=>{const t=(f,d)=>{try{return f()}catch(e){return d}};const a=collectionStore.allAppsCollection.allApps;let inst=0,pl=0,lp=0,ds=0;for(let i=0;i<a.length;i++){const o=a[i],l=o.local_per_client_data||{};if(o.installed)inst++;pl+=o.minutes_playtime_forever||0;lp+=o.rt_last_time_played||0;ds+=(l.display_status||0)*(i+1)}
+const cs=t(()=>@UC@.map(c=>c.id+'='+c.allApps.length).join(','),'');
+const dl=t(()=>{const T=downloadsStore.AllTransfers,O=downloadsStore.LocalDownloadOverview||{};return T.map(t=>[t.appid,+!!t.active,+!!t.paused,+!!t.completed,t.queue_index,Math.round((t.update_type_info&&t.update_type_info[0]&&t.update_type_info[0].overall_percent_complete)||0)].join(':')).join(',')+'|'+O.update_state+'|'+O.update_appid+'|'+Math.round((O.update_network_bytes_per_second||0)/1024)+'|'+(+!!O.paused)+(+!!O.throttling_suspended)+'|'+T.map(t=>(t.deferred_time||0)+':'+(t.update_result||0)+':'+(+!!t.launch_on_completion)).join(',')},null);
+const n=t(()=>NotificationStore.m_nUnviewedNotifications+'|'+NotificationStore.m_rgNotificationTray.map(g=>g.notifications[0]&&g.notifications[0].notificationID).join(','),null);
+const run=t(()=>{const w=SteamUIStore.ActiveWindowInstance;return w?[...w.RunningApps].map(x=>x.appid).join(','):null},null);
+return {account:t(()=>friendStore.currentUserSteamID.GetAccountID(),0)||t(()=>loginStore.accountName,'')||'',lib:[a.length,inst,pl,lp,ds,cs].join('/'),dl:dl,n:n,run:run}})()"#;
 
 // ---------------------------------------------------------------------------------------------
 // Actions (state-changing). `{GID}` = gameid string, `{APPID}` = number, `{VOL}` = 0..1, `{DEV}` = device id.
@@ -192,10 +206,11 @@ pub const APP_ICON_URLS: &str = r#"(o)=>{if(!o)return [];const id=o.appid,lc=o.l
 /// Uses Steam's own functions: appStore.GetCustom*URLs / GetCachedVerticalCapsuleURL / GetVerticalCapsuleURLForApp /
 /// GetPregeneratedVerticalCapsuleForApp (sp.js:436674-436730) and appDetailsStore.GetHeaderImages / GetHeroImages /
 /// GetLogoImages (sp.js:435041-435140). The latter need AppDetails, so we register exactly like the UI does
+/// (the Dec 2026 client has GetHeroImage with one URL; one asset kind that fails must not take the others down)
 /// (appDetailsStore.RegisterForAppData), wait <=1.2 s, read, unregister. Capsule order = sp.js:341060 (non-mod branch;
 /// mods/shortcuts: custom only). Icon order = sp.js:341076 (cached hash jpg, legacy, then community URL; data: URIs
 /// are reduced to "data:" to keep the payload small). null = app unknown.
-pub const ART_URLS: &str = r#"(async()=>{const ids={IDS},D=appDetailsStore,S=appStore;const hs=ids.map(i=>D.RegisterForAppData(i,()=>{}));for(let k=0;k<12&&!ids.every(i=>D.GetAppDetails(i));k++)await new Promise(r=>setTimeout(r,100));const out=ids.map(id=>{const o=S.GetAppOverviewByAppID(id);if(!o)return null;const mod=o.BIsModOrShortcut();const cap=mod?[...S.GetCustomVerticalCapsuleURLs(o)]:[...S.GetCustomVerticalCapsuleURLs(o),...S.GetCachedVerticalCapsuleURL(o),S.GetVerticalCapsuleURLForApp(o),S.GetPregeneratedVerticalCapsuleForApp(o)];return [id,cap,D.GetHeaderImages(o,false),D.GetHeroImages(o).rgHeroImages,D.GetLogoImages(o).rgLogoImages,({ICON_URLS})(o)]});hs.forEach(h=>h.unregister());return out})()"#;
+pub const ART_URLS: &str = r#"(async()=>{const ids={IDS},D=appDetailsStore,S=appStore;const hs=ids.map(i=>D.RegisterForAppData(i,()=>{}));for(let k=0;k<12&&!ids.every(i=>D.GetAppDetails(i));k++)await new Promise(r=>setTimeout(r,100));const out=ids.map(id=>{const o=S.GetAppOverviewByAppID(id);if(!o)return null;const mod=o.BIsModOrShortcut();const cap=mod?[...S.GetCustomVerticalCapsuleURLs(o)]:[...S.GetCustomVerticalCapsuleURLs(o),...S.GetCachedVerticalCapsuleURL(o),S.GetVerticalCapsuleURLForApp(o),S.GetPregeneratedVerticalCapsuleForApp(o)];const t=f=>{try{return f()||[]}catch(e){return []}};return [id,cap,t(()=>D.GetHeaderImages(o,false)),t(()=>D.GetHeroImages?D.GetHeroImages(o).rgHeroImages:[D.GetHeroImage(o).strHeroURL].filter(u=>u)),t(()=>D.GetLogoImages(o).rgLogoImages),t(()=>({ICON_URLS})(o))]});hs.forEach(h=>h.unregister());return out})()"#;
 
 /// Audit helper: for `{ID}` walk each list like an <img> (first URL answering 200), return per asset
 /// [url, bytes, fnv1a32] or null (nothing local answered). Lists come from ART_URLS.
@@ -203,23 +218,23 @@ pub const ART_FETCH: &str = r#"(async()=>{const lists={LISTS};const fnv=b=>{let 
 
 // ---------------------------------------------------------------------------------------------
 // QAM Performance / Quick settings / Friends / Notifications writers (docs/engine/qam.json bridge_js; sp.js refs in comments).
-// `@W@` = webpack require helper (WEBPACK_W), substituted by `Bridge::perf_call` etc.
+// `@W@` = module resolver (MODULES_W), substituted by `Bridge::perf_call` etc.
 // ---------------------------------------------------------------------------------------------
 
-/// webpack module require helper (docs/engine/qam.json helper_W).
-pub const WEBPACK_W: &str = "const W=id=>{let r;window.webpackChunksteamui.push([[Symbol()],{},x=>{r=x}]);return r(id)};";
+/// Resolver of Steam's internal objects by meaning (`js/modules.js`); the bridge installs it before any script that names `__dsW`.
+pub const MODULES_W: &str = "const W=window.__dsW;";
 
 /// Perf store call: SystemPerfStore (module 83761 `Hn`), sp.js:425520-425650. Each setter builds a CMsgSystemPerfUpdateSettingsRequest for
 /// `nActiveProfileGameID` and sends it with SteamClient.System.Perf.UpdateSettings. Returns false when the Perf channel does not
 /// exist (only the gamescope session has it). `{METHOD}` = SetFPSLimit | SetDisplayRefreshRateManualHz | SetPerfOverlayEnabled |
 /// SetPerfOverlayLevel | SetSplitScalingFilter | SetSplitScalingScaler | SetFSRSharpness | SetVRREnabled | SetGameSpecificProfileEnabled |
 /// SaveGameProfile | ResetCurrentPerfProfileSettings | SetAdvancedSettingsEnabled | SetLowLatencyModeEnabled ...; `{ARGS}` = JS argument list.
-pub const PERF_CALL: &str = r#"(()=>{@W@if(!SteamClient.System.Perf)return false;const S=W(83761).Hn.Get();S.@METHOD@(@ARGS@);return true})()"#;
+pub const PERF_CALL: &str = r#"(()=>{@W@if(!SteamClient.System.Perf)return false;const S=W('SystemPerfStore').Get();S.@METHOD@(@ARGS@);return true})()"#;
 
 /// SteamOSManager state fields the power page needs, read the way the stock hooks do (sp.js module 47269 `z`/`S`/`L`: `GetState` of module 39970,
 /// `staleTime: Infinity`). Read-only RPC. -> {charge_limit_available, charge_limit_min, charge_limit_max, charge_limit_default,
 /// cec_wake_supported, cec_available}; null when the service is not reachable (the page then keeps its fallbacks).
-pub const POWER_LIMITS: &str = r#"(async()=>{@W@try{const r=await W(39970).Bd.GetState({});if(!r.BSuccess())return null;const x=r.Body().toObject().state;if(!x)return null;
+pub const POWER_LIMITS: &str = r#"(async()=>{@W@try{const r=await W('SteamOSManager').GetState({});if(!r.BSuccess())return null;const x=r.Body().toObject().state;if(!x)return null;
 const n=v=>typeof v==='number'?v:null,b=v=>typeof v==='boolean'?v:null;
 return {charge_limit_available:b(x.is_charge_limit_available),charge_limit_min:n(x.charge_limit_min),charge_limit_max:n(x.charge_limit_max),charge_limit_default:n(x.charge_limit_default),
 cec_wake_supported:b(x.is_extended_cec_wake_device_supported),cec_available:b(x.is_extended_cec_available)}}catch(e){return null}})()"#;
@@ -249,21 +264,21 @@ airplane:bool(read(()=>SystemStoragStore.AirplaneModeEnabled.Value))}
 /// settingsStore client setting write (serialization CMsgClientSettings, module 29303 `Ne`; docs/engine/qam.json set_client_setting).
 /// `{NAME}` = steamos_tdp_limit_enabled | steamos_tdp_limit | steamos_manual_gpu_clock_enabled | steamos_manual_gpu_clock_hz |
 /// steamos_charge_limit_enabled | steamos_charge_limit | steamos_vrs_enabled | steamos_platform_performance_profile | gamescope_* | enable_ui_sounds.
-pub const SET_CLIENT_SETTING: &str = r#"(()=>{@W@const P=W(29303),N=W(58663),w=new N.BinaryWriter();P.Ne.serializeBinaryToWriter(P.Ne.fromObject({[@NAME@]:@VALUE@}),w);SteamClient.Settings.SetSetting(w.getResultBase64String());return true})()"#;
+pub const SET_CLIENT_SETTING: &str = r#"(()=>{@W@SteamClient.Settings.SetSetting(W('CMsgClientSettings').fromObject({[@NAME@]:@VALUE@}).serializeBase64String());return true})()"#;
 
 /// GPU mode and frequency must travel in the same protobuf update.
-pub const SET_MANUAL_GPU_CLOCK: &str = r#"(()=>{@W@const P=W(29303),N=W(58663),w=new N.BinaryWriter();P.Ne.serializeBinaryToWriter(P.Ne.fromObject({steamos_manual_gpu_clock_enabled:@ON@,steamos_manual_gpu_clock_hz:@MHZ@}),w);SteamClient.Settings.SetSetting(w.getResultBase64String());return true})()"#;
+pub const SET_MANUAL_GPU_CLOCK: &str = r#"(()=>{@W@SteamClient.Settings.SetSetting(W('CMsgClientSettings').fromObject({steamos_manual_gpu_clock_enabled:@ON@,steamos_manual_gpu_clock_hz:@MHZ@}).serializeBase64String());return true})()"#;
 
 /// Airplane mode: SteamClient.System.SetAirplaneMode(bool) (docs/engine/qam.json airplane_wifi).
 pub const SET_AIRPLANE: &str = r#"(SteamClient.System.SetAirplaneMode({ON}),true)"#;
 /// Night Mode settings callback (System store 75191). Get() also subscribes in a headless Steam session.
 pub const NIGHT_MODE_SETTINGS: &str = r#"(()=>{@W@
-const s=(window.SystemStoragStore ?? W(75191).mG.Get()).msgSettings;
+const s=(window.SystemStoragStore ?? W('SystemStore').Get()).msgSettings;
 return {enabled:s.display_nightmode_enabled, strength:s.display_nightmode_tintstrength,
   hue:s.display_nightmode_maxhue, saturation:s.display_nightmode_maxsat};
 })()"#;
 /// Night mode: CMsgSystemSettings.display_nightmode_enabled via SteamClient.System.UpdateSettings (module 78544 `sH`).
-pub const SET_NIGHT_MODE: &str = r#"(async()=>{@W@const m=W(78544),a=new m.sH();a.set_display_nightmode_enabled({ON});await SteamClient.System.UpdateSettings(a.serializeBase64String());return true})()"#;
+pub const SET_NIGHT_MODE: &str = r#"(()=>{@W@W('SystemStore').Get().SetNightModeEnabled({ON});return true})()"#;
 /// "Автоматически масштабировать интерфейс": SteamClient.Window.SetGamepadUIAutoDisplayScale(bool) (sp.js:377520).
 pub const SET_UI_AUTO_SCALE: &str = r#"(SteamClient.Window.SetGamepadUIAutoDisplayScale({ON}),true)"#;
 /// МЕЛКИЙ/КРУПНЫЙ ТЕКСТ slider: SteamClient.Window.SetGamepadUIManualDisplayScaleFactor(float) (sp.js:377485).
@@ -295,7 +310,7 @@ pub const OPEN_CHAT_GROUP: &str = r#"(()=>{const U=window.g_FriendsUIApp;if(!U)r
 /// Friends header "Invites" and "Add friend" buttons: both post NavigateToInvites (sp.js FriendsListSteamDeckTopSection `Ce`).
 pub const FRIENDS_NAVIGATE_TO_INVITES: &str = r#"(()=>{SteamClient.Messaging.PostMessage("FriendsUI","NavigateToInvites","{}");return true})()"#;
 /// Groups header "New group": CreateChatDialog popup = module 64932 export UA(browserContext, host) (sp.js `Dt`).
-pub const FRIENDS_CREATE_GROUP: &str = r#"(()=>{@W@const m=W(64932);if(!m||!m.UA)return false;const U=window.g_FriendsUIApp;const host=(window.SteamUIStore&&SteamUIStore.ActiveWindowInstance)||window;m.UA(U.GetDefaultBrowserContext(),host);return true})()"#;
+pub const FRIENDS_CREATE_GROUP: &str = r#"(()=>{@W@const m=W('CreateGroupDialog');const U=window.g_FriendsUIApp;const host=(window.SteamUIStore&&SteamUIStore.ActiveWindowInstance)||window;m(U.GetDefaultBrowserContext(),host);return true})()"#;
 
 /// Brightness write (task 270): Steam's display API, the same call the stock Quick Access slider makes.
 /// `v` is the scale position 0..1; Steam maps it to the backlight and refuses positions above its top step.
@@ -362,7 +377,7 @@ mod power_limits_contract_test {
     #[test]
     fn power_limits_reads_the_stock_state_fields_read_only() {
         let j = super::POWER_LIMITS;
-        for f in ["W(39970).Bd.GetState", "charge_limit_min", "charge_limit_max", "charge_limit_default", "is_charge_limit_available", "is_extended_cec_wake_device_supported"] { assert!(j.contains(f), "{f}"); }
+        for f in ["W('SteamOSManager').GetState", "charge_limit_min", "charge_limit_max", "charge_limit_default", "is_charge_limit_available", "is_extended_cec_wake_device_supported"] { assert!(j.contains(f), "{f}"); }
         assert!(!j.contains("Set") && !j.contains("Update"), "read-only");
     }
 }

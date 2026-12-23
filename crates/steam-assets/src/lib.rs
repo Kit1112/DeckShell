@@ -1,8 +1,9 @@
 //! Runtime access to the user's own Steam assets (icons, glyphs, localization).
 //!
-//! Nothing here is committed to the repo: icons live in `~/.cache/deckshell/assets`
-//! (produced by `tools/extract-assets/extract.mjs`), glyphs come from the installed package's
-//! local cache (`~/.local/share/deckshell/glyphs`, copied from Steam's `controller_base/images/api` at install), strings from `steamui/localization`.
+//! Nothing here is committed to the repo: icons and a Russian/English text snapshot are embedded at build time from
+//! local files (`build.rs`, [`pack`]) and icons are written to `~/.cache/deckshell/assets`; glyphs come from the installed package's
+//! local cache (`~/.local/share/deckshell/glyphs`, copied from Steam's `controller_base/images/api` at install), strings from the
+//! installed Steam client in either of its layouts ([`load_language_from`]).
 //! Every lookup degrades gracefully (None / token text) when Steam files are absent.
 
 use serde_json::Value;
@@ -30,6 +31,15 @@ pub fn cache_dir() -> PathBuf {
 // ---------------------------------------------------------------- localization
 
 pub mod i18n;
+mod bundle;
+pub mod pack;
+
+pub(crate) fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+}
+pub(crate) fn string_map(v: &Value) -> HashMap<String, String> {
+    v.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()
+}
 
 /// Steam bundle name for the effective DeckShell locale.
 pub fn language() -> String {
@@ -54,31 +64,45 @@ fn registry_language(paths: &[PathBuf]) -> Option<String> {
 fn localization_json(source: &str) -> Option<String> {
     let start = source.find("JSON.parse(")? + "JSON.parse(".len();
     let input = source[start..].trim_start();
+    let (text, end) = js_string(input)?;
+    input[end..].trim_start().starts_with(')').then_some(text)
+}
+
+/// A constant JS string literal at the start of `input`: its value and its length in bytes.
+pub(crate) fn js_string(input: &str) -> Option<(String, usize)> {
     let quote = input.chars().next()?;
     if !matches!(quote, '\'' | '"' | '`') { return None; }
-    let mut chars = input[quote.len_utf8()..].chars().peekable();
+    let mut chars = input.char_indices().skip(1).peekable();
     let mut units = Vec::<u16>::new();
-    while let Some(c) = chars.next() {
-        if c == quote {
-            if chars.find(|c| !c.is_whitespace()) != Some(')') { return None; }
-            return String::from_utf16(&units).ok();
-        }
-        if quote == '`' && c == '$' && chars.peek() == Some(&'{') { return None; }
+    while let Some((at, c)) = chars.next() {
+        if c == quote { return Some((String::from_utf16(&units).ok()?, at + c.len_utf8())); }
+        if quote == '`' && c == '$' && chars.peek().is_some_and(|c| c.1 == '{') { return None; }
         if c != '\\' {
-            if c == '\n' || c == '\r' { return None; }
+            if quote != '`' && (c == '\n' || c == '\r') { return None; }
             units.extend(c.encode_utf16(&mut [0; 2]).iter().copied());
             continue;
         }
-        let escaped = chars.next()?;
+        let escaped = chars.next()?.1;
         let decoded = match escaped {
             '\n' => continue,
-            '\r' => { if chars.peek() == Some(&'\n') { chars.next(); } continue; }
+            '\r' => { if chars.peek().is_some_and(|c| c.1 == '\n') { chars.next(); } continue; }
             'b' => 8, 'f' => 12, 'n' => 10, 'r' => 13, 't' => 9, 'v' => 11,
-            '0' => { if chars.peek().is_some_and(|c| c.is_ascii_digit()) { return None; } 0 },
+            '0' => { if chars.peek().is_some_and(|c| c.1.is_ascii_digit()) { return None; } 0 },
+            'u' if chars.peek().is_some_and(|c| c.1 == '{') => {
+                chars.next();
+                let mut value = 0u32;
+                loop {
+                    let c = chars.next()?.1;
+                    if c == '}' { break; }
+                    value = value.checked_mul(16)?.checked_add(c.to_digit(16)?)?;
+                }
+                units.extend(char::from_u32(value)?.encode_utf16(&mut [0; 2]).iter().copied());
+                continue;
+            }
             'x' | 'u' => {
                 let count = if escaped == 'x' { 2 } else { 4 };
                 let mut value = 0u16;
-                for _ in 0..count { value = value.checked_mul(16)?.checked_add(chars.next()?.to_digit(16)? as u16)?; }
+                for _ in 0..count { value = value.checked_mul(16)?.checked_add(chars.next()?.1.to_digit(16)? as u16)?; }
                 value
             }
             c if c.is_ascii_digit() => return None,
@@ -97,7 +121,33 @@ fn parse_loc_file(path: &Path) -> HashMap<String, String> {
 }
 
 fn load_language(lang: &str) -> HashMap<String, String> {
-    load_language_in(&steam_root().join("steamui/localization"), lang)
+    load_language_from(&steam_root().join("steamui"), &cache_dir().with_file_name("loc"), lang, pack::strings(lang))
+}
+
+/// Strings of a language. What the installed client has wins; anything it no longer has, or all of it when its files
+/// changed shape again or are being replaced right now, comes from the last good read and then from the embedded pack.
+fn load_language_from(steamui: &Path, saved: &Path, lang: &str, embedded: HashMap<String, String>) -> HashMap<String, String> {
+    let file = saved.join(format!("{lang}.json"));
+    let last = read_json(&file).unwrap_or_default();
+    let mut all = load_language_in(&steamui.join("localization"), lang);
+    if all.is_empty() {
+        let key = bundle::fingerprint(steamui);
+        if last["steamui"] == key.as_str() {
+            all = string_map(&last["strings"]);
+        } else {
+            all = bundle::load(steamui, lang);
+            if all.is_empty() {
+                eprintln!("[deckshell] Steam strings ({lang}): not readable in this client, using the saved copy");
+            } else {
+                let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+                let _ = std::fs::create_dir_all(saved)
+                    .and_then(|_| std::fs::write(&temp, serde_json::json!({"steamui": key, "strings": all}).to_string()))
+                    .and_then(|_| std::fs::rename(&temp, &file));
+            }
+        }
+    }
+    for (k, v) in string_map(&last["strings"]).into_iter().chain(embedded) { all.entry(k).or_insert(v); }
+    all
 }
 
 fn load_language_in(dir: &Path, lang: &str) -> HashMap<String, String> {
@@ -109,6 +159,12 @@ fn load_language_in(dir: &Path, lang: &str) -> HashMap<String, String> {
         }
     }
     all
+}
+
+/// Only what the client files in `steamui` hold (no saved copy, no embedded pack).
+pub fn client_strings(steamui: &Path, lang: &str) -> HashMap<String, String> {
+    let old = load_language_in(&steamui.join("localization"), lang);
+    if old.is_empty() { bundle::load(steamui, lang) } else { old }
 }
 
 struct Loc {
@@ -179,12 +235,16 @@ fn ensure_with(dir: &Path, tried: &Mutex<bool>, required: &[&str], extract: impl
     extract() && complete()
 }
 
-/// Validate the index and its files; repair an incomplete cache once per process.
-/// Call from a worker: extraction invokes Node and can be slow.
+/// Validate the index and its files; put the embedded icons there if they are missing or from another DeckShell build.
+/// Call from a worker. Only a developer build without a pack falls back to extraction with Node.
 pub fn ensure_extracted() -> bool {
     static TRIED: Mutex<bool> = Mutex::new(false);
     let dir = cache_dir();
+    let stale = std::env::var_os("DECKSHELL_ASSETS").is_none()
+        && std::fs::read_to_string(dir.join("pack-id")).ok().as_deref() != Some(&pack::id());
+    if stale && !*TRIED.lock().unwrap() { pack::unpack(&dir); }
     ensure_with(&dir, &TRIED, &["ControllerType.Deck", "ControllerType.Xbox"], || {
+        if pack::unpack(&dir) { return true; }
         let script = std::env::var_os("DECKSHELL_EXTRACT")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/extract-assets/extract.mjs"));
@@ -331,6 +391,24 @@ mod localization_tests {
     }
 
     #[test]
+    fn strings_survive_a_client_without_readable_files() {
+        let t = tempfile::tempdir().unwrap();
+        let (ui, saved) = (t.path().join("steamui"), t.path().join("loc"));
+        std::fs::create_dir_all(&ui).unwrap();
+        let embedded = || HashMap::from([("Back".to_owned(), "Назад".to_owned()), ("Gone".to_owned(), "Было".to_owned())]);
+        // Unknown layout: the embedded snapshot.
+        assert_eq!(load_language_from(&ui, &saved, "russian", embedded())["Back"], "Назад");
+        // A readable client wins and is saved; what it dropped is still there.
+        std::fs::write(ui.join("chunk~m.js"), "\"steamui_russian.json\":()=>D(()=>import(`./chunk~r.js?x`))").unwrap();
+        std::fs::write(ui.join("chunk~r.js"), "var a=`Вернуться`,b=`Новое`;export{a as Back,b as Fresh};").unwrap();
+        let m = load_language_from(&ui, &saved, "russian", embedded());
+        assert_eq!((m["Back"].as_str(), m["Fresh"].as_str(), m["Gone"].as_str()), ("Вернуться", "Новое", "Было"));
+        // The next client is unreadable: the saved copy, not raw tokens.
+        std::fs::remove_file(ui.join("chunk~m.js")).unwrap();
+        assert_eq!(load_language_from(&ui, &saved, "russian", HashMap::new())["Fresh"], "Новое");
+    }
+
+    #[test]
     fn rejects_incomplete_and_dynamic_literals() {
         for source in ["JSON.parse('unterminated", r#"JSON.parse(`{"x":"${evil}"}`)"#, r#"JSON.parse('\xQ0')"#, r#"JSON.parse('\uD800')"#, r#"JSON.parse('{}' + other)"#] {
             assert!(localization_json(source).is_none(), "{source}");
@@ -372,6 +450,17 @@ mod icon_recovery_tests {
         std::fs::write(dir.join("index.json"), r#"{"icons":{"Settings":{"file":"Settings.svg"}},"aliases":{"settings":"Settings"}}"#).unwrap();
     }
     fn icon_file(dir: &Path) { std::fs::write(dir.join("icons/Settings.svg"), "<svg/>").unwrap(); }
+
+    #[test]
+    fn embedded_pack_restores_every_icon() {
+        let t = Temp::new();
+        let (icons, ..) = pack::counts();
+        if icons == 0 { return; } // a build without local Steam assets
+        assert!(pack::unpack(&t.0));
+        assert!(cache_complete(&t.0));
+        for name in pack::names() { assert!(icon_in(&t.0, &name).is_some(), "{name}"); }
+        assert_eq!(std::fs::read_to_string(t.0.join("pack-id")).unwrap(), pack::id());
+    }
 
     #[test]
     fn missing_file_repairs_and_failed_repair_does_not_claim_success() {

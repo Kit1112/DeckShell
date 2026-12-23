@@ -226,6 +226,7 @@ impl Conn {
     /// [`Conn::eval`] with a caller-given reply deadline. A long script (the phone send) needs more than
     /// [`CALL_TIMEOUT`]; when its reply is lost, the caller must check the page state, not assume failure.
     pub fn eval_for(&mut self, expr: &str, timeout: Duration) -> Result<Value> {
+        if expr.contains("__dsW") { self.ensure_modules()?; }
         let started = Instant::now();
         let label = expr_label(expr);
         let result = self.call_for(
@@ -236,11 +237,66 @@ impl Conn {
         let elapsed = started.elapsed();
         static LAST_SLOW: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
         match &result {
-            Err(e) => diag("eval_error", json!({"label":label,"duration_ms":elapsed.as_millis(),"kind":error_kind(e)})),
+            Err(e) => diag("eval_error", json!({"label":label,"duration_ms":elapsed.as_millis(),"kind":error_kind(e),"message":e.to_string().chars().take(200).collect::<String>()})),
             Ok(_) if elapsed > Duration::from_millis(250) && diagnostic_sample(&LAST_SLOW) => diag("eval_slow", json!({"label":label,"duration_ms":elapsed.as_millis()})),
             _ => {}
         }
         result
+    }
+}
+
+/// The module resolver (`js/modules.js`) without its leading comment.
+fn modules_js() -> String {
+    let text = include_str!("../js/modules.js");
+    text[text.find("(function").unwrap_or(0)..].trim().replace("@VERSION@", MODULES_VERSION)
+}
+/// Bump when `js/modules.js` changes: a newer DeckShell replaces the resolver an older one left in a running Steam.
+const MODULES_VERSION: &str = "1";
+/// Classes of Steam's main bundle; their scope chain holds the module scope with every internal object.
+const ANCHORS_JS: &str = "['collectionStore','settingsStore'].map(n=>window[n]&&window[n].constructor).filter(f=>typeof f==='function')";
+
+impl Conn {
+    /// Install `window.__dsW` in this SharedJSContext if it is not there yet (new page, new Steam, new DeckShell).
+    /// Webpack clients need nothing else. ES-module clients hide everything, so the module scope is read once through
+    /// the debugger domain; it is enabled only for that moment and never pauses Steam.
+    fn ensure_modules(&mut self) -> Result<()> {
+        let evaluate = |c: &mut Conn, e: String| c.call("Runtime.evaluate", json!({"expression": e, "returnByValue": true, "awaitPromise": true})).and_then(parse_eval_result);
+        let state = evaluate(self, format!("window.__dsW&&window.__dsW.version==={MODULES_VERSION}?'ready':window.webpackChunksteamui?'webpack':'esm'"))?;
+        let source = match state.as_str() {
+            Some("ready") => return Ok(()),
+            Some("webpack") => evaluate(self, format!("{}([])", modules_js()))?,
+            _ => {
+                self.call("Debugger.enable", json!({}))?;
+                let installed = self.install_from_scopes();
+                let _ = self.call("Debugger.disable", json!({}));
+                let _ = self.call("Runtime.releaseObjectGroup", json!({"objectGroup": "deckshell"}));
+                installed?
+            }
+        };
+        diag("modules_installed", json!({"source": source}));
+        Ok(())
+    }
+
+    fn install_from_scopes(&mut self) -> Result<Value> {
+        let missing = |what: &str| Error::Protocol(format!("Steam module scope: {what}"));
+        let props = |c: &mut Conn, id: &str| c.call("Runtime.getProperties", json!({"objectId": id, "ownProperties": true}));
+        let anchors = self.call("Runtime.evaluate", json!({"expression": ANCHORS_JS, "objectGroup": "deckshell"}))?;
+        let anchors = anchors["result"]["objectId"].as_str().ok_or_else(|| missing("no stores yet"))?.to_owned();
+        let list = props(self, &anchors)?;
+        let mut scopes = Vec::new();
+        for f in list["result"].as_array().into_iter().flatten().filter_map(|p| p["value"]["objectId"].as_str()) {
+            let inner = props(self, f)?;
+            scopes.extend(inner["internalProperties"].as_array().into_iter().flatten()
+                .find(|p| p["name"] == "[[Scopes]]").and_then(|p| p["value"]["objectId"].as_str()).map(str::to_owned));
+        }
+        let first = scopes.first().ok_or_else(|| missing("no function scopes"))?;
+        let args: Vec<Value> = scopes.iter().map(|id| json!({"objectId": id})).collect();
+        // Each entry of a [[Scopes]] list is {description, object}. Keep the module-sized scopes once each.
+        let declaration = format!("function(...lists){{const out=[],seen=new Set();for(const l of lists)for(let i=0;l[i];i++){{const e=l[i],o=e.object;\
+if(!o||e.description==='Global')continue;const n=Object.getOwnPropertyNames(o);const key=n.length+':'+n[0];if(seen.has(key))continue;seen.add(key);out.push(o)}}\
+return {}(out)}}", modules_js());
+        self.call("Runtime.callFunctionOn", json!({"objectId": first, "functionDeclaration": declaration, "arguments": args, "returnByValue": true}))
+            .and_then(parse_eval_result)
     }
 }
 

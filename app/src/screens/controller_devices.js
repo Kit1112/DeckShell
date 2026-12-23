@@ -19,12 +19,8 @@
     };
     const hasGyro = d => (BigInt(d?.unCapabilities ?? 0) & (1n << 11n)) !== 0n;
     const native = async (method, args) => checked(await input[method](...args), method);
-    const service = (module, key) => {
-        let require;
-        window.webpackChunksteamui.push([["deckshell-controller-" + Math.random()], {}, r => { require = r; }]);
-        return require(module)[key];
-    };
-    const manager = () => service(744, "f_");
+    const service = name => window.__dsW(name);
+    const manager = () => service("ControllerManager");
     const rpc = async (api, method, args) => checked(await api[method](args), method);
     const slot = "__deckshellControllerFeed";
     const ended = "__deckshellControllerFeedEnded";
@@ -56,7 +52,7 @@
             const devices = store.GetControllers().map(d => Object.assign(
                 Object.fromEntries(fields.filter(k => d[k] != null).map(k => [k, d[k]])),
                 { caps: d.unCapabilities?.toString(),
-                  defaultDeadzone: req.defaults ? service(40214, "ui")(d.eControllerType, d.unVendorID, d.unProductID) : undefined }
+                  defaultDeadzone: req.defaults ? service("ControllerDeadzone")(d.eControllerType, d.unVendorID, d.unProductID) : undefined }
             ));
             const dongles = req.dongles
                 ? (await rpc(manager(), "GetDongles", {})).Body().toObject()
@@ -160,15 +156,12 @@
             await native("ForceSimpleHapticEvent", [req.index, req.key === "nLHapticStrength" ? 0 : 1, 2, 0, req.value]);
             break;
         case "idle": {
-            const message = service(29303, "Ne");
-            const Writer = service(58663, "BinaryWriter");
-            const writer = new Writer();
-            message.serializeBinaryToWriter(message.fromObject({controller_power_off_timeout: req.value}), writer);
-            checked(await settings.SetSetting(writer.getResultBase64String()), "SetSetting");
+            const message = service("CMsgClientSettings").fromObject({controller_power_off_timeout: req.value});
+            checked(await settings.SetSetting(message.serializeBase64String()), "SetSetting");
             break;
         }
         case "firmware": {
-            const api = service(45789, "BP");
+            const api = service("HardwareUpdate");
             await rpc(api, "CheckForUpdates", {});
             await rpc(api, "Update", { update_all: true });
             break;

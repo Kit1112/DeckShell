@@ -30,7 +30,7 @@ die() { echo "error: $*" >&2; exit 1; }
 if [ "$UNINSTALL" = 1 ]; then
     [ -x "$DATA/session/uninstall.sh" ] || die "DeckShell is not installed ($DATA/session/uninstall.sh missing)"
     bash "$DATA/session/rollback.sh" || true
-    bash "$DATA/session/uninstall.sh" ${PURGE:+--purge} || true
+    if [ "$PURGE" = 1 ]; then bash "$DATA/session/uninstall.sh" --purge || true; else bash "$DATA/session/uninstall.sh" || true; fi
     [ "$PURGE" = 1 ] && rm -rf "$DATA" "$CONF" && say "removed $DATA and $CONF"
     say "done: the next Gaming Mode start is stock Steam"; exit 0
 fi

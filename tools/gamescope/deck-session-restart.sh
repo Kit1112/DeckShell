@@ -139,7 +139,8 @@ pd_count() {
     [ -n "${1:-}" ] && args+=(--since "@$1")
     local output
     output=$(journalctl "${args[@]}" 2>/dev/null) || return 1
-    printf '%s\n' "$output" | grep -c "Permission denied" || :
+    # The Xorg log that sddm's helper prints for a desktop session also says it, about /dev/input/mouse*: not the display.
+    printf '%s\n' "$output" | grep -v ' sddm-helper-start-x11user\[' | grep -c "Permission denied" || :
 }
 # gamescope's cmdline starts with "gamescope " but its comm is "gamescope-wl"; accept either match.
 gs_pids() { { pgrep -f '^gamescope ' 2>/dev/null; pgrep -u "$(id -u)" -x 'gamescope-wl' 2>/dev/null; } | sort -un; }

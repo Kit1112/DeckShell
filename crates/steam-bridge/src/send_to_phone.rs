@@ -294,51 +294,6 @@ pub fn plan(kind: MediaKind, duration_ms: Option<u64>, flags: AccountFlags, repl
     Ok(SendPlan { kind, settings })
 }
 
-/// Read-only probe. It scans the webpack module texts for the three stock entry points and
-/// returns the module ids and a short text snippet around each marker. It calls no service and
-/// writes nothing except the empty chunk registration that the PublishedFile helper also uses.
-pub const PROBE_JS: &str = r#"(()=>{const __req=(()=>{let r=null;window.webpackChunksteamui.push([["fable-send-probe-"+Math.random()],{},(x)=>{r=x}]);return r})();
-const __m=__req.m;const __markers={mobile_service:"HasMobileDevice",export_clip:"fnExportClip",upload_begin:"tempcloud/beginfileupload/",upload_commit:"tempcloud/commitfileupload/"};
-const out={};for(const k of Object.keys(__markers)){const hits=[];for(const id of Object.keys(__m)){const t=__m[id].toString();const i=t.indexOf(__markers[k]);if(i>=0)hits.push({id,len:t.length,snippet:t.slice(Math.max(0,i-120),i+120)});}out[k]=hits.slice(0,4);}
-out.cached_exports=Object.keys(__req.c||{}).filter(id=>{const e=__req.c[id].exports;return e&&Object.keys(e).some(n=>/MobileDevice|Upload|Clip/.test(n))}).slice(0,20);
-return out;})()"#;
-
-/// Parsed probe reply: which markers were found and in which modules.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ProbeReport {
-    pub entries: Vec<ProbeEntry>,
-    pub cached_export_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbeEntry {
-    pub marker: String,
-    pub module_id: String,
-    pub module_len: u64,
-    pub snippet: String,
-}
-
-pub fn parse_probe(v: &Value) -> Result<ProbeReport> {
-    let obj = v.as_object().ok_or_else(|| Error::Protocol("probe reply is not an object".into()))?;
-    let mut report = ProbeReport::default();
-    for marker in ["mobile_service", "export_clip", "upload_begin", "upload_commit"] {
-        let hits = obj.get(marker).and_then(Value::as_array)
-            .ok_or_else(|| Error::Protocol(format!("probe missing {marker}")))?;
-        for h in hits {
-            report.entries.push(ProbeEntry {
-                marker: marker.to_string(),
-                module_id: h.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
-                module_len: h.get("len").and_then(Value::as_u64).unwrap_or(0),
-                snippet: h.get("snippet").and_then(Value::as_str).unwrap_or_default().to_string(),
-            });
-        }
-    }
-    if let Some(ids) = obj.get("cached_exports").and_then(Value::as_array) {
-        report.cached_export_ids = ids.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
-    }
-    Ok(report)
-}
-
 /// What one send request asks for. `live` is honoured only when [`LIVE_SEND_ENABLED`] is true.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendRequest {
@@ -671,28 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_reply_parses_all_markers() {
-        let v = json!({
-            "mobile_service": [{"id": "83433", "len": 1000, "snippet": "…HasMobileDevice…"}],
-            "export_clip": [],
-            "upload_begin": [{"id": "96513", "len": 2000, "snippet": "tempcloud/beginfileupload/"}],
-            "upload_commit": [],
-            "cached_exports": ["83433"]
-        });
-        let r = parse_probe(&v).unwrap();
-        assert_eq!(r.entries.len(), 2);
-        assert_eq!(r.entries[0].marker, "mobile_service");
-        assert_eq!(r.entries[0].module_id, "83433");
-        assert_eq!(r.cached_export_ids, vec!["83433".to_string()]);
-    }
-
-    #[test]
-    fn probe_reply_rejects_missing_marker() {
-        assert!(parse_probe(&json!({"mobile_service": []})).is_err());
-        assert!(parse_probe(&json!("nope")).is_err());
-    }
-
-    #[test]
     fn check_reply_maps_to_phone_reply() {
         assert_eq!(parse_check(&json!({"query_ok": true, "found_device": true, "up_to_date": true})).unwrap(), (true, true, true));
         assert_eq!(parse_check(&json!({"query_ok": false, "eresult": 2})).unwrap(), (false, false, false));
@@ -702,7 +635,7 @@ mod tests {
     #[test]
     fn check_expression_is_filled_and_read_only() {
         let e = check_expr(MediaKind::Clip);
-        assert!(e.contains("MobileDevice.HasMobileDevice#1"));
+        assert!(e.contains("__W('MobileDevice')"));
         assert!(e.contains("\"3.9.0\""));
         assert!(!e.contains("__MIN__"));
         assert!(!e.contains("SendMsg(\"MobileDevice.RegisterMobileDevice"));
