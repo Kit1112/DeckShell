@@ -13,6 +13,8 @@ mkdir -p "$CONF" && : >"$CONF/disable"; [ "$(id -u)" = 0 ] && chown -R "$U": "$C
 echo stock >"$CONF/mode"
 DROP="$UHOME/.config/systemd/user/steam-launcher.service.d/deckshell.conf"
 if [ -e "$DROP" ]; then rm -f "$DROP" && echo "[rollback] removed $DROP"; fi
+CEF="$UHOME/.local/share/deckshell/cef-debugging.ours"
+if [ -e "$CEF" ]; then rm -f "$UHOME/.local/share/Steam/.cef-enable-remote-debugging" "$CEF"; echo "[rollback] closed Steam's local interface"; fi
 if [ "$(id -u)" = 0 ]; then
     if [ -x "$SELF/uninstall-root.sh" ]; then bash "$SELF/uninstall-root.sh" --user "$U"; else rm -f /etc/systemd/user/steam-launcher.service.d/deckshell.conf; fi
     touch /etc/deckshell/disable 2>/dev/null

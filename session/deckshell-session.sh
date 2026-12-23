@@ -321,7 +321,19 @@ log "binary=$DECKSHELL DISPLAY=${DISPLAY:-} GWL=${GAMESCOPE_WAYLAND_DISPLAY:-}"
 [ -n "${DISPLAY:-}" ] || run_stock "DISPLAY not set (EnvironmentFile missing?)"
 
 # --- Steam, headless ------------------------------------------------------------------------
+# Steam opens its local interface (127.0.0.1:8080, the only way DeckShell reads the library) when this file exists at its
+# start. Decky Loader creates the same file; without Decky nobody did, and DeckShell stayed empty (second Deck, 2026-12-23).
+# The marker says the file is ours, so uninstall/rollback remove it only then.
+STEAM_ROOT="${DECKSHELL_STEAM_ROOT:-$HOME/.local/share/Steam}"
+CEF_MARK="${XDG_DATA_HOME:-$HOME/.local/share}/deckshell/cef-debugging.ours"
+allow_bridge() {
+    local f="$STEAM_ROOT/.cef-enable-remote-debugging"
+    if [ -e "$f" ] || [ ! -d "$STEAM_ROOT" ]; then return 0; fi
+    if : 2>/dev/null >"$f"; then mkdir -p "${CEF_MARK%/*}"; : >"$CEF_MARK"; log "created $f: DeckShell needs Steam's local interface"
+    else log "cannot create $f: DeckShell will not see Steam"; fi
+}
 start_steam() {
+    allow_bridge
     # shellcheck disable=SC2086
     "$STEAM_BIN" $STEAM_SHELL_ARGS >>"$STATE_DIR/steam.log" 2>&1 &
     STEAM_PID=$!; log "steam (headless) pid=$STEAM_PID"

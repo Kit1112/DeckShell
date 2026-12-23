@@ -323,4 +323,17 @@ mod tests {
             assert!(!root.join("before-update").exists() && !root.join(".update").exists());
         }
     }
+
+    /// The real thing against the latest published release, into a temporary folder: run by hand after a release.
+    #[test]
+    #[ignore = "downloads the published release"]
+    fn published_release_installs() {
+        let t = tempfile::tempdir().unwrap();
+        tree(t.path(), "0.1.1");
+        let tag = latest(REPO).unwrap();
+        assert!(newer(&tag, "0.1.1"), "{tag}");
+        update(REPO, &tag, t.path(), &|_| {}).unwrap();
+        let out = Command::new(t.path().join("bin/deckshell")).arg("--version").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with(&format!("deckshell {} ", &tag[1..])));
+    }
 }

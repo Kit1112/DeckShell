@@ -12,6 +12,7 @@ fi
 rmdir "$CONF/systemd/user/steam-launcher.service.d" 2>/dev/null || true
 # NOTE: $DATA/session (stable copies of the rollback scripts) is deliberately KEPT; only the hook goes.
 rm -f "$DATA/install.manifest"
+if [ -e "$DATA/cef-debugging.ours" ]; then rm -f "$HOME/.local/share/Steam/.cef-enable-remote-debugging" "$DATA/cef-debugging.ours"; fi
 systemctl --user daemon-reload 2>/dev/null || true
 if [ "$PURGE" = 1 ]; then
     rm -rf "$CONF/deckshell" "$HOME/.local/state/deckshell" "$HOME/.local/share/applications/deckshell.desktop"

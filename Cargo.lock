@@ -327,7 +327,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "battery-logic"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
 ]
@@ -885,7 +885,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "deck-as-controller"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "libc",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "deck-system"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "steam-assets",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "deckshell"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "battery-logic",
  "chrono",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "media"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -4524,7 +4524,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "steam-assets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "i-slint-compiler",
  "miniz_oxide 0.8.9",
@@ -4538,7 +4538,7 @@ dependencies = [
 
 [[package]]
 name = "steam-auth"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "num-bigint",
  "steam-assets",
@@ -4547,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "steam-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4559,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "steam-control"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "deck-system",
  "libc",
@@ -4568,7 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "steam-data"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "strict-num"
